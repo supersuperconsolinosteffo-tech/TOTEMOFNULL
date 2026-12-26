@@ -27,7 +27,22 @@ jobs:
         run: scripts/fetch-deps.sh server-deps
 
       - name: Build and test
-        run: mvn -B clean verify
+        run: |
+          set +e
+          mvn -B clean verify > build.log 2>&1
+          rc=$?
+          python3 scripts/ci/annotate-log.py build.log maven 400
+          exit $rc
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            target/surefire-reports/
+            build.log
+          if-no-files-found: ignore
 
       - name: Upload plugin JAR
         uses: actions/upload-artifact@v4
