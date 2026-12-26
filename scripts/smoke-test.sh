@@ -40,8 +40,10 @@ for p in Citizens Sentinel TotemOfNull; do
   if grep -qE "\[$p\] Enabling $p|Enabling $p v" server.log; then ok "$p enabling"; else fail "$p was not enabled"; fi
 done
 grep -q 'TotemOfNull enabled' server.log && ok "TotemOfNull reported enabled" || fail "TotemOfNull did not report enabled"
-if grep -qE 'Error occurred while enabling|Could not load .*(TotemOfNull|Citizens|Sentinel)|Unknown/missing dependency|Disabling TotemOfNull' server.log; then
-  fail "dependency or enable error present in server log"
+ERR_PATTERN='Error occurred while enabling|Could not load .*(TotemOfNull|Citizens|Sentinel)|Unknown/missing dependency|Failed to load plugin|Exception in thread "main"'
+if grep -E "$ERR_PATTERN" server.log > errors.txt; then
+  fail "enable or dependency error present in server log"
+  head -5 errors.txt | sed 's/%/%25/g; s/\r/%0D/g' | while IFS= read -r line; do echo "::notice title=error-line::${line:0:300}"; done
 fi
 grep -q 'TotemOfNull disabled' server.log && ok "TotemOfNull shut down cleanly" || fail "TotemOfNull did not shut down cleanly"
 ok "server exit code: ${SERVER_EXIT}"
