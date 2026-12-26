@@ -2,7 +2,7 @@ import datetime, json, traceback, urllib.request
 
 import subprocess
 def get(url):
-    return subprocess.run(['curl', '-sSfL', '-A', 'Mozilla/5.0 (X11; Linux x86_64) Chrome/120.0', url],
+    return subprocess.run(['curl', '-g', '-sSfL', '-A', 'Mozilla/5.0 (X11; Linux x86_64) Chrome/120.0', url],
                           check=True, capture_output=True, text=True, timeout=120).stdout
 
 try:
