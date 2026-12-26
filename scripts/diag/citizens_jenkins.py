@@ -1,25 +1,29 @@
-import os, re, subprocess, zipfile
+import re, subprocess
 
-def run(args):
-    return subprocess.run(args, capture_output=True, text=True, timeout=600)
+def get(url, extra=()):
+    r = subprocess.run(['curl', '-g', '-sSL', '-A', 'Mozilla/5.0 (X11; Linux x86_64) Chrome/120.0', *extra,
+                        '-w', '\n__HTTP__%{http_code}', url], capture_output=True, text=True, timeout=120)
+    return r.stdout.rsplit('__HTTP__', 1)[0], r.stdout.rsplit('__HTTP__', 1)[-1]
 
 out = []
-for b, name in [('3763', 'Citizens-2.0.37-b3763.jar'), ('3821', 'Citizens-2.0.38-b3821.jar'),
-                ('3949', 'Citizens-2.0.39-b3949.jar'), ('4000', 'Citizens-2.0.40-b4000.jar'),
-                ('4200', 'Citizens-2.0.42-b4200.jar'), ('4287', 'Citizens-2.0.45-b4287.jar')]:
-    path = os.path.join('/tmp', name)
-    r = run(['curl', '-g', '-sSL', '-A', 'Mozilla/5.0 (X11; Linux x86_64) Chrome/120.0', '-o', path,
-             'https://ci.citizensnpcs.co/job/Citizens2/%s/artifact/dist/target/%s' % (b, name)])
-    size = os.path.getsize(path) if os.path.exists(path) else -1
-    out.append('== %s size=%d rc=%d' % (name, size, r.returncode))
-    if size > 0:
-        try:
-            z = zipfile.ZipFile(path)
-            names = z.namelist()
-            nms = sorted(set(n.split('/')[3] for n in names if n.startswith('net/citizensnpcs/nms/') and len(n.split('/')) > 4))
-            out.append('nms: ' + ' '.join(nms))
-            out.append('plugin.yml: ' + z.read('plugin.yml').decode('utf-8', 'replace').split('\n')[0:3].__str__())
-            out.append('classes: %d' % len([n for n in names if n.endswith('.class')]))
-        except Exception as e:
-            out.append('zip error: %s' % e)
+t, c = get('https://ci.citizensnpcs.co/job/Sentinel/')
+out.append('Sentinel job root -> %s' % c)
+builds = sorted(set(re.findall(r'/job/Sentinel/(\d+)/', t)), key=int)
+out.append('Sentinel builds seen: ' + ' '.join(builds[-10:]))
+jars = sorted(set(re.findall(r'href="([^"]*\.jar)"', t)))
+out.append('Sentinel jars on root: ' + ' '.join(jars[:10]))
+if builds:
+    b = builds[-1]
+    t2, c2 = get('https://ci.citizensnpcs.co/job/Sentinel/%s/' % b)
+    out.append('build %s -> %s jars: %s' % (b, c2, ' '.join(sorted(set(re.findall(r'href="([^"]*\.jar)"', t2)))[:8])))
+for u in ['https://repo.papermc.io/repository/maven-public/io/papermc/paper/paper-api/1.21.11-R0.1-SNAPSHOT/maven-metadata.xml',
+          'https://repo.papermc.io/repository/maven-public/io/papermc/paper/paper-api/1.21.8-R0.1-SNAPSHOT/maven-metadata.xml',
+          'https://repo.papermc.io/repository/maven-public/com/sk89q/worldedit/worldedit-bukkit/maven-metadata.xml',
+          'https://maven.enginehub.org/repo/com/sk89q/worldedit/worldedit-bukkit/maven-metadata.xml',
+          'https://repo.maven.apache.org/maven2/com/sk89q/worldedit/worldedit-bukkit/maven-metadata.xml',
+          'https://fill.papermc.io/v3/projects/paper/versions/1.21.11/builds/latest',
+          'https://api.papermc.io/v2/projects/paper/versions/1.21.11/builds']:
+    t3, c3 = get(u)
+    vers = re.findall(r'<version>([^<]+)</version>', t3)
+    out.append('%s -> %s %s' % (u.split('://')[1][:90], c3, (' '.join(vers[-6:]) if vers else t3[:160].replace('\n', ' '))))
 open('diag.txt', 'w').write('\n'.join(out) + '\n')
