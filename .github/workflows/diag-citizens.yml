@@ -14,7 +14,10 @@ jobs:
           { echo "== metadata"; curl -sSL https://maven.citizensnpcs.co/repo/net/citizensnpcs/citizens-main/maven-metadata.xml | tr -s ' \n' ' ' | head -c 2500; echo;
             for v in 2.0.37-SNAPSHOT 2.0.39-SNAPSHOT; do
               echo "== jar $v";
-              curl -sSL -o /tmp/cz/$v.jar "https://maven.citizensnpcs.co/repo/net/citizensnpcs/citizens-main/$v/citizens-main-$v.jar"; ls -la /tmp/cz/$v.jar;
+              BASE="https://maven.citizensnpcs.co/repo/net/citizensnpcs/citizens-main/$v"
+              FILE=$(curl -sSL "$BASE/maven-metadata.xml" | python3 -c "import sys,re; t=sys.stdin.read(); m=re.search(r'<snapshotVersion>\s*<extension>jar</extension>.*?<value>([^<]+)</value>', t, re.S); print('citizens-main-%s.jar' % m.group(1) if m else 'NONE')")
+              echo "resolved $FILE"
+              curl -sSL -o /tmp/cz/$v.jar "$BASE/$FILE"; ls -la /tmp/cz/$v.jar;
               unzip -l /tmp/cz/$v.jar | grep -E "nms/|SpigotUtil|plugin.yml" | awk '{print $4}' | sed 's#/[^/]*$##' | sort | uniq -c | head -40;
               unzip -p /tmp/cz/$v.jar plugin.yml | head -20;
             done; } > $OUT 2>&1
