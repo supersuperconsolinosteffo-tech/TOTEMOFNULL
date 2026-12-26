@@ -2,6 +2,11 @@
 # Downloads the exact runtime and compile-time artifacts used by CI and by the live-server test.
 # Every artifact is fetched from its project's official distribution host. SHA-256 sums are printed for provenance.
 set -euo pipefail
+TRACE="${TMPDIR:-/tmp}/fetch-deps.trace"
+exec 3>"$TRACE"
+BASH_XTRACEFD=3
+set -x
+trap 'rc=$?; set +x; echo "::error title=fetch-deps-trace::exit=$rc :: $(tail -c 1500 "$TRACE" | tr "\n" " " | tr -d "\r")"' EXIT
 DEPS_DIR="${1:-server-deps}"
 mkdir -p "$DEPS_DIR"
 UA='Mozilla/5.0 (X11; Linux x86_64) Chrome/120.0'
