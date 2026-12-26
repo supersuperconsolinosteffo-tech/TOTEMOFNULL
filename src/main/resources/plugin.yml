@@ -8,7 +8,7 @@ depend: [Citizens]
 softdepend: [WorldEdit, FastAsyncWorldEdit, Sentinel]
 
 commands:
-  null:
+  'null':
     description: Manage your NULL army.
     usage: /null <spawn|follow|guard|passive|regroup|build|killall|promote|give|voidlink>
     permission: totemofnull.use
