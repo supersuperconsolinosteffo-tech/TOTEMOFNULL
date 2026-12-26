@@ -46,7 +46,7 @@ jobs:
           if-no-files-found: error
 
   smoke:
-    name: Runtime smoke test (Paper 1.21.4)
+    name: Runtime smoke test (Paper 1.21.8)
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -71,13 +71,13 @@ jobs:
           mkdir -p server/plugins
           cp smoke-artifacts/TotemOfNull.jar server/plugins/
           # Try the Fill v3 API first, then the legacy v2 API. Report the response on failure.
-          URL=$(curl -fsS https://fill.papermc.io/v3/projects/paper/versions/1.21.4/builds/latest \
+          URL=$(curl -fsS https://fill.papermc.io/v3/projects/paper/versions/1.21.8/builds/latest \
             | python3 -c "import sys,json; print(json.load(sys.stdin)['downloads']['server:default']['url'])" 2>/tmp/fill.err) || URL=""
           if [ -z "$URL" ]; then
             echo "::warning title=Paper download::Fill v3 lookup failed: $(cat /tmp/fill.err)"
-            BUILD=$(curl -fsS https://api.papermc.io/v2/projects/paper/versions/1.21.4/builds \
+            BUILD=$(curl -fsS https://api.papermc.io/v2/projects/paper/versions/1.21.8/builds \
               | python3 -c "import sys,json; b=json.load(sys.stdin)['builds'][-1]; print(b['build'] if isinstance(b,dict) else b)") || { echo "::error title=Paper download::Both Paper APIs failed"; exit 1; }
-            URL="https://api.papermc.io/v2/projects/paper/versions/1.21.4/builds/${BUILD}/downloads/paper-1.21.4-${BUILD}.jar"
+            URL="https://api.papermc.io/v2/projects/paper/versions/1.21.8/builds/${BUILD}/downloads/paper-1.21.8-${BUILD}.jar"
           fi
           echo "Downloading $URL"
           curl -fsSL -o server/paper.jar "$URL" || { echo "::error title=Paper download::curl failed for $URL"; exit 1; }

@@ -15,8 +15,8 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <!-- Paper 1.21.4 is the first release with the FLOW armor trim pattern, and needs Java 21. -->
         <maven.compiler.release>21</maven.compiler.release>
-        <paper.api.version>1.21.4-R0.1-SNAPSHOT</paper.api.version>
-        <citizens.version>2.0.37-SNAPSHOT</citizens.version>
+        <paper.api.version>1.21.8-R0.1-SNAPSHOT</paper.api.version>
+        <citizens.version>2.0.39-SNAPSHOT</citizens.version>
         <worldedit.version>7.3.13</worldedit.version>
         <junit.version>5.11.4</junit.version>
     </properties>
