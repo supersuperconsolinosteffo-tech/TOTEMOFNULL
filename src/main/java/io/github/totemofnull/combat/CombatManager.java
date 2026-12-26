@@ -117,6 +117,7 @@ public final class CombatManager {
 
     /** Clears the target and returns every combatant to its previous activity. */
     public void release(Army army) {
+        boolean wasEngaged = army.target() != null;
         army.setTarget(null);
         for (Bot bot : army.bots()) {
             if (bot.state() == BotState.COMBAT) {
@@ -127,7 +128,9 @@ public final class CombatManager {
                 bot.returnFromCombat();
             }
         }
-        build.resumeAfterCombat(army);
+        if (wasEngaged) {
+            build.resumeAfterCombat(army);
+        }
     }
 
     private void releaseStaleCombatants(Army army) {

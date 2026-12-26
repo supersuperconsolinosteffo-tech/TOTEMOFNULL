@@ -44,3 +44,53 @@ jobs:
           name: TotemOfNull
           path: target/TotemOfNull.jar
           if-no-files-found: error
+
+  smoke:
+    name: Runtime smoke test (Paper 1.21.4)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Download plugin JAR
+        uses: actions/download-artifact@v4
+        with:
+          name: TotemOfNull
+          path: smoke-artifacts
+
+      - name: Prepare server directory
+        run: |
+          mkdir -p server/plugins
+          cp smoke-artifacts/TotemOfNull.jar server/plugins/
+          BUILD=$(curl -fsSL https://api.papermc.io/v2/projects/paper/versions/1.21.4/builds \
+            | python3 -c "import sys,json; print(json.load(sys.stdin)['builds'][-1]['build'])")
+          curl -fsSL -o server/paper.jar \
+            "https://api.papermc.io/v2/projects/paper/versions/1.21.4/builds/${BUILD}/downloads/paper-1.21.4-${BUILD}.jar"
+          mvn -B -q dependency:get -Dartifact=net.citizensnpcs:citizens-main:2.0.38-SNAPSHOT \
+            -DremoteRepositories=https://maven.citizensnpcs.co/repo -Dtransitive=false
+          mvn -B -q dependency:copy -Dartifact=net.citizensnpcs:citizens-main:2.0.38-SNAPSHOT \
+            -DoutputDirectory="$PWD/server/plugins" -Dmdep.stripVersion=true || true
+          mvn -B -q dependency:get -Dartifact=com.sk89q.worldedit:worldedit-bukkit:7.3.13 \
+            -DremoteRepositories=https://maven.enginehub.org/repo/ -Dtransitive=false
+          mvn -B -q dependency:copy -Dartifact=com.sk89q.worldedit:worldedit-bukkit:7.3.13 \
+            -DoutputDirectory="$PWD/server/plugins" -Dmdep.stripVersion=true || true
+          ls -la server/plugins
+
+      - name: Start server and verify plugin enable/disable
+        run: bash scripts/smoke-test.sh "$PWD/server"
+
+      - name: Upload server log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-log
+          path: server/server.log
+          if-no-files-found: ignore

@@ -39,12 +39,15 @@ public enum BotState {
         return switch (this) {
             case FOLLOW -> target == COMBAT || target == GUARD || target == PASSIVE
                     || target == BUILD || target == REGROUP;
-            case GUARD -> target == COMBAT || target == FOLLOW || target == PASSIVE || target == REGROUP;
-            case PASSIVE -> target == FOLLOW || target == GUARD || target == REGROUP;
+            case GUARD -> target == COMBAT || target == FOLLOW || target == PASSIVE
+                    || target == REGROUP || target == BUILD;
+            case PASSIVE -> target == FOLLOW || target == GUARD || target == REGROUP || target == BUILD;
             case COMBAT -> target == FOLLOW || target == GUARD || target == BUILD
                     || target == REGROUP || target == PASSIVE;
-            case BUILD -> target == BUILD_PAUSED || target == COMBAT || target == REGROUP || target == FOLLOW;
-            case BUILD_PAUSED -> target == BUILD || target == COMBAT || target == REGROUP || target == FOLLOW;
+            case BUILD -> target == BUILD_PAUSED || target == COMBAT || target == REGROUP
+                    || target == FOLLOW || target == GUARD || target == PASSIVE;
+            case BUILD_PAUSED -> target == BUILD || target == COMBAT || target == REGROUP
+                    || target == FOLLOW || target == GUARD || target == PASSIVE;
             case REGROUP -> target == FOLLOW;
             case DEAD -> false;
         };

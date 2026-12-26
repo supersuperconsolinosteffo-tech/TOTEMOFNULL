@@ -82,7 +82,12 @@ public final class BuildManager {
         if (invalid.isPresent()) {
             throw new IllegalArgumentException("Schematic contains an unsupported block state: " + invalid.get());
         }
-        List<Bot> builders = prepareBuilders(army);
+        List<Bot> builders = new ArrayList<>();
+        for (Bot bot : army.bots()) {
+            if (bot.state() == BotState.FOLLOW || bot.state() == BotState.GUARD || bot.state() == BotState.PASSIVE) {
+                builders.add(bot);
+            }
+        }
         if (builders.isEmpty()) {
             throw new IllegalStateException("No NULL units are available to build.");
         }
@@ -103,17 +108,13 @@ public final class BuildManager {
         return session;
     }
 
-    /** Units that are not in combat or regrouping are moved into FOLLOW and then BUILD. */
-    private List<Bot> prepareBuilders(Army army) {
-        List<Bot> builders = new ArrayList<>();
-        army.setMode(BotState.FOLLOW);
+    /** Builders resume the army-wide activity (FOLLOW, GUARD or PASSIVE) when construction ends. */
+    private void returnToArmyMode(Army army) {
         for (Bot bot : army.bots()) {
-            if (bot.state() == BotState.FOLLOW || bot.state() == BotState.GUARD || bot.state() == BotState.PASSIVE) {
-                bot.transitionTo(BotState.FOLLOW);
-                builders.add(bot);
+            if (bot.state() == BotState.BUILD || bot.state() == BotState.BUILD_PAUSED) {
+                bot.transitionTo(army.mode());
             }
         }
-        return builders;
     }
 
     /** Called when combat begins. Stops new placements and releases in-flight claims. */
@@ -122,7 +123,9 @@ public final class BuildManager {
         if (session == null) {
             return;
         }
-        session.setPaused(true);
+        if (session.pauseReason() != BuildSession.PauseReason.MANUAL) {
+            session.pause(BuildSession.PauseReason.COMBAT);
+        }
         session.releaseAll();
     }
 
@@ -132,16 +135,19 @@ public final class BuildManager {
         if (session == null) {
             return;
         }
-        session.setPaused(false);
+        if (session.pauseReason() == BuildSession.PauseReason.COMBAT) {
+            session.resume();
+        }
     }
 
-    /** Manual pause, for example after a regroup. */
+    /** Manual pause, for example after a regroup or when the leader leaves. */
     public boolean pause(Army army) {
         BuildSession session = sessions.get(army.id());
         if (session == null) {
             return false;
         }
-        pauseForCombat(army);
+        session.pause(BuildSession.PauseReason.MANUAL);
+        session.releaseAll();
         return true;
     }
 
@@ -151,9 +157,9 @@ public final class BuildManager {
         if (session == null) {
             return false;
         }
-        session.setPaused(false);
+        session.resume();
         for (Bot bot : army.bots()) {
-            if (bot.state() == BotState.FOLLOW || bot.state() == BotState.REGROUP) {
+            if (bot.state() == BotState.FOLLOW || bot.state() == BotState.GUARD || bot.state() == BotState.PASSIVE) {
                 bot.transitionTo(BotState.BUILD);
             }
         }
@@ -166,11 +172,7 @@ public final class BuildManager {
         if (session == null) {
             return false;
         }
-        for (Bot bot : army.bots()) {
-            if (bot.state() == BotState.BUILD || bot.state() == BotState.BUILD_PAUSED) {
-                bot.transitionTo(BotState.FOLLOW);
-            }
-        }
+        returnToArmyMode(army);
         return true;
     }
 
@@ -334,11 +336,7 @@ public final class BuildManager {
 
     private void finish(Army army, BuildSession session) {
         sessions.remove(session.armyId());
-        for (Bot bot : army.bots()) {
-            if (bot.state() == BotState.BUILD) {
-                bot.transitionTo(BotState.FOLLOW);
-            }
-        }
+        returnToArmyMode(army);
         double seconds = Math.max(0.001, (System.currentTimeMillis() - session.startedMillis()) / 1000.0);
         int completed = session.queue().count(BuildTaskQueue.Status.COMPLETED);
         String report = String.format(

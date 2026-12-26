@@ -114,7 +114,7 @@ public final class TotemOfNullPlugin extends JavaPlugin {
         tasks.add(Bukkit.getScheduler().runTaskTimer(this, builds::tick, 2L, 2L));
         if (settings.persistenceEnabled) {
             long period = settings.autosaveSeconds * 20L;
-            tasks.add(Bukkit.getScheduler().runTaskTimerAsynchronously(this, this::autosave, period, period));
+            tasks.add(Bukkit.getScheduler().runTaskTimer(this, this::autosave, period, period));
         }
 
         // Citizens loads before this plugin (hard dependency), but its registry is only populated after
@@ -157,19 +157,12 @@ public final class TotemOfNullPlugin extends JavaPlugin {
         return getServer().getPluginManager().isPluginEnabled(name);
     }
 
+    /** Captures live state on the main thread, then writes the immutable snapshot asynchronously. */
     private void autosave() {
-        // Snapshot on the main thread, write off the main thread (the snapshot is immutable).
-        DataManager.Snapshot snapshot = Bukkit.isPrimaryThread()
-                ? DataManager.capture(armies, builds.sessions())
-                : null;
-        if (snapshot == null) {
-            Bukkit.getScheduler().runTask(this, () -> {
-                DataManager.Snapshot s = DataManager.capture(armies, builds.sessions());
-                Bukkit.getScheduler().runTaskAsynchronously(this, () -> writeSnapshot(s));
-            });
-            return;
-        }
-        writeSnapshot(snapshot);
+        Bukkit.getScheduler().runTask(this, () -> {
+            DataManager.Snapshot snapshot = DataManager.capture(armies, builds.sessions());
+            Bukkit.getScheduler().runTaskAsynchronously(this, () -> writeSnapshot(snapshot));
+        });
     }
 
     private void writeSnapshot(DataManager.Snapshot snapshot) {
@@ -272,7 +265,7 @@ public final class TotemOfNullPlugin extends JavaPlugin {
             return;
         }
         try {
-            BuildSession session = builds.start(army, record.schematic(), plan, origin, record.progress());
+            builds.start(army, record.schematic(), plan, origin, record.progress());
             if (record.paused()) {
                 builds.pause(army);
             }

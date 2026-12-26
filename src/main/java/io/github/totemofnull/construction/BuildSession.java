@@ -21,6 +21,7 @@ public final class BuildSession {
     private final int skippedAir;
     private final long startedMillis;
     private boolean paused;
+    private PauseReason pauseReason = PauseReason.NONE;
     private int placed;
     private int skipped;
     private int failed;
@@ -49,12 +50,25 @@ public final class BuildSession {
     public int skippedAir() { return skippedAir; }
     public long startedMillis() { return startedMillis; }
     public boolean paused() { return paused; }
+    public PauseReason pauseReason() { return pauseReason; }
+
+    /** Why construction is paused. Combat pauses resume automatically; manual pauses wait for a command. */
+    public enum PauseReason { NONE, COMBAT, MANUAL }
+
+    public void pause(PauseReason reason) {
+        this.paused = true;
+        this.pauseReason = reason;
+    }
+
+    public void resume() {
+        this.paused = false;
+        this.pauseReason = PauseReason.NONE;
+    }
     public int placed() { return placed; }
     public int skipped() { return skipped; }
     public int failed() { return failed; }
     public Map<UUID, Integer> builtBy() { return builtBy; }
 
-    public void setPaused(boolean paused) { this.paused = paused; }
     public void recordPlaced(UUID bot) {
         placed++;
         builtBy.merge(bot, 1, Integer::sum);
