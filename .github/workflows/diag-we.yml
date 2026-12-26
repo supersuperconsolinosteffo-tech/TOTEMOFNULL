@@ -1,0 +1,12 @@
+name: Diagnose WorldEdit artifacts
+on:
+  push:
+    branches: [arena/a2bb87de-totemofnull]
+    paths: ['.github/workflows/diag-we.yml', 'scripts/diag/**']
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/diag/we.sh
+      - run: python3 scripts/ci/annotate-log.py diag.txt diag 200
