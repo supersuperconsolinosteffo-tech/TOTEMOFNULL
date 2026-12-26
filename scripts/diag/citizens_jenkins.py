@@ -16,8 +16,9 @@ for b, name in [('3763', 'Citizens-2.0.37-b3763.jar'), ('3821', 'Citizens-2.0.38
         try:
             z = zipfile.ZipFile(path)
             names = z.namelist()
-            nms = sorted(set(re.match(r'(net/citizensnpcs/nms/[^/]+)/', n).group(1) for n in names if n.startswith('net/citizensnpcs/nms/')))
-            out.append('nms: ' + ' '.join(x.split('/')[-1] for x in nms))
+            nms = sorted(set(n.split('/')[3] for n in names if n.startswith('net/citizensnpcs/nms/') and len(n.split('/')) > 4))
+            out.append('nms: ' + ' '.join(nms))
+            out.append('plugin.yml: ' + z.read('plugin.yml').decode('utf-8', 'replace').split('\n')[0:3].__str__())
             out.append('classes: %d' % len([n for n in names if n.endswith('.class')]))
         except Exception as e:
             out.append('zip error: %s' % e)
