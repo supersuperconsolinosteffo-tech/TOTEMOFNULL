@@ -83,22 +83,16 @@ jobs:
           curl -fsSL -o server/paper.jar "$URL" || { echo "::error title=Paper download::curl failed for $URL"; exit 1; }
           ls -la server/paper.jar
 
-      - name: Fetch Citizens and WorldEdit jars
+      - name: Fetch Citizens plugin jar
         run: |
           set -e
-          mkdir -p server/plugins
-          # Citizens (snapshot) and WorldEdit are resolved from their own Maven repositories.
-          mvn -B -q org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get \
-            -Dartifact=net.citizensnpcs:citizens-main:2.0.38-SNAPSHOT \
-            -DremoteRepositories=https://maven.citizensnpcs.co/repo -Dtransitive=false -Ddest=/tmp/citizens.jar \
-            || { echo "::error title=Citizens::resolution failed"; exit 1; }
-          mvn -B -q org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get \
-            -Dartifact=com.sk89q.worldedit:worldedit-bukkit:7.3.13 \
-            -DremoteRepositories=https://maven.enginehub.org/repo/ -Dtransitive=false -Ddest=/tmp/worldedit.jar \
-            || { echo "::error title=WorldEdit::resolution failed"; exit 1; }
-          cp /tmp/citizens.jar server/plugins/Citizens.jar
-          cp /tmp/worldedit.jar server/plugins/WorldEdit.jar
+          # Resolve the provided-scope dependencies with the same pom and repositories the build uses.
+          mvn -B dependency:copy-dependencies -DincludeScope=provided -DoutputDirectory="$PWD/deps" \
+            || { echo "::error title=Dependencies::copy-dependencies failed"; exit 1; }
+          CIT=$(ls deps/citizens-main-*.jar | head -1)
+          cp "$CIT" server/plugins/Citizens.jar
           ls -la server/plugins
+          # WorldEdit is only a soft dependency of TotemOfNull and is not copied here; see the report.
 
       - name: Start server and verify plugin enable/disable
         run: bash scripts/smoke-test.sh "$PWD/server"
