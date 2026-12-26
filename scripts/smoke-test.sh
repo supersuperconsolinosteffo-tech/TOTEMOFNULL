@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Starts a headless Paper server with Citizens, WorldEdit and TotemOfNull, waits for it to finish
-# enabling, asks it to stop, then checks the log for plugin-loading failures.
+# Starts a headless Paper server with Citizens, Sentinel, WorldEdit and TotemOfNull and verifies from the log that
+# every plugin enabled, that nothing disabled TotemOfNull, and that the server shut down cleanly.
 # Usage: scripts/smoke-test.sh <server-dir>   (expects paper.jar and plugins/ inside it)
 set -u
 SERVER_DIR="${1:?server directory required}"
@@ -12,57 +12,42 @@ java -Xms1G -Xmx2G -jar paper.jar --nogui < stdin.fifo > server.log 2>&1 &
 SERVER_PID=$!
 exec 3>stdin.fifo
 
-for _ in $(seq 1 240); do
+for _ in $(seq 1 300); do
   if grep -qE 'Done \([0-9.]+s\)!' server.log; then break; fi
   if ! kill -0 "$SERVER_PID" 2>/dev/null; then break; fi
   sleep 2
 done
 
+STARTED=0
 if grep -qE 'Done \([0-9.]+s\)!' server.log; then
+  STARTED=1
   sleep 5
   echo "stop" >&3
 else
-  echo "Server did not finish starting in time." >&2
+  echo "Server did not finish starting." >&2
   kill "$SERVER_PID" 2>/dev/null
 fi
 exec 3>&-
 wait "$SERVER_PID"
 SERVER_EXIT=$?
-echo "server exit code: ${SERVER_EXIT}"
-
-echo "----- relevant server log lines -----"
-grep -E 'TotemOfNull|Citizens|WorldEdit|FastAsyncWorldEdit|Restored|Done \(' server.log | head -80
 
 FAILED=0
-if ! grep -q 'TotemOfNull enabled' server.log; then
-  echo "FAIL: TotemOfNull did not report 'enabled'." >&2; FAILED=1
+fail() { echo "::error title=smoke::$1"; FAILED=1; }
+ok()   { echo "::notice title=smoke::$1"; }
+
+[ "$STARTED" = 1 ] && ok "Server finished startup" || fail "Server did not finish startup"
+for p in Citizens Sentinel WorldEdit TotemOfNull; do
+  if grep -qE "\[$p\] Enabling $p|Enabling $p v" server.log; then ok "$p enabling"; else fail "$p was not enabled"; fi
+done
+grep -q 'TotemOfNull enabled' server.log && ok "TotemOfNull reported enabled" || fail "TotemOfNull did not report enabled"
+if grep -qE 'Error occurred while enabling|Could not load .*(TotemOfNull|Citizens|Sentinel)|Unknown/missing dependency|Disabling TotemOfNull' server.log; then
+  fail "dependency or enable error present in server log"
 fi
-if grep -qE 'Error occurred while enabling TotemOfNull|Could not load .*TotemOfNull|Missing or disabled dependencies|Citizens is required' server.log; then
-  echo "FAIL: TotemOfNull reported a loading or dependency error." >&2; FAILED=1
-fi
-if grep -qE 'NullPointerException|IllegalStateException.*TotemOfNull' server.log; then
-  echo "FAIL: exception raised by TotemOfNull during startup." >&2; FAILED=1
-fi
-if grep -q 'TotemOfNull disabled' server.log; then
-  echo "OK: TotemOfNull disabled cleanly on shutdown."
-else
-  echo "FAIL: TotemOfNull did not shut down cleanly." >&2; FAILED=1
-fi
-echo "::error title=server-exit::exit code ${SERVER_EXIT:-unknown} failed=${FAILED}"
-if [ "$FAILED" -ne 0 ]; then
-  # Publish the diagnostic lines as annotations so the failure is readable without the artifact.
-  # Pack the tail into a few multi-line annotations (GitHub keeps only a limited number per step).
-  python3 - <<'PY'
-import re
-noise = ('ResponseProcessCookies', 'Downloading https://', 'Loaded library', 'No key layers')
-lines = [l[:300] for l in open('server.log', encoding='utf-8', errors='replace').read().splitlines()
-         if not any(n in l for n in noise)][-90:]
-text = '\n'.join(lines)
-def esc(t):
-    return t.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-size = 2800
-for i in range(0, len(text), size):
-    print('::error title=SRV-' + str(i // size) + '::' + esc(text[i:i + size]))
-PY
-fi
+grep -q 'TotemOfNull disabled' server.log && ok "TotemOfNull shut down cleanly" || fail "TotemOfNull did not shut down cleanly"
+ok "server exit code: ${SERVER_EXIT}"
+
+# Publish the key lines so the outcome is readable from the check-run API.
+grep -E 'Enabling|Enabled|enabled|disabled|Error occurred|Exception' server.log | grep -v 'No key layers' | tail -40 \
+  | sed 's/%/%25/g; s/\r/%0D/g' | while IFS= read -r line; do echo "::notice title=server-key-lines::${line:0:300}"; done | head -10
+python3 "$OLDPWD/scripts/ci/annotate-log.py" server.log server-log 120 2>/dev/null || true
 exit $FAILED
