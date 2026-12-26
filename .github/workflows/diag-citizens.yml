@@ -11,14 +11,9 @@ jobs:
         run: |
           OUT=$GITHUB_WORKSPACE/diag.txt
           mkdir -p /tmp/cz
-          resolve() { # $1 = group path, $2 = artifact, $3 = version -> prints resolved jar filename
-            curl -sSL "https://maven.citizensnpcs.co/repo/$1/$2/$3/maven-metadata.xml" | python3 -c "import sys,re; t=sys.stdin.read(); m=re.search(r'<snapshotVersion>\s*<extension>jar</extension>.*?<value>([^<]+)</value>', t, re.S); print('%s-%s.jar' % ('$2', m.group(1)) if m else 'NONE')"
-          }
-          { echo "== artifacts"; for a in citizens citizens-main citizens-v1_21_R3 citizens-v1_21_R5 citizens-v1_21_R6 citizens-v1_21_R7; do echo "-- $a: $(curl -sSL -o /dev/null -w '%{http_code}' https://maven.citizensnpcs.co/repo/net/citizensnpcs/$a/maven-metadata.xml)"; done
-            for pair in "citizens 2.0.37-SNAPSHOT" "citizens 2.0.39-SNAPSHOT" "citizens-v1_21_R3 2.0.37-SNAPSHOT" "citizens-v1_21_R5 2.0.39-SNAPSHOT" "citizens-v1_21_R6 2.0.39-SNAPSHOT"; do
-              set -- $pair; F=$(resolve net/citizensnpcs $1 $2); echo "== $1 $2 -> $F"
-              [ "$F" != NONE ] && curl -sSL -o /tmp/cz/$1-$2.jar "https://maven.citizensnpcs.co/repo/net/citizensnpcs/$1/$2/$F" && ls -la /tmp/cz/$1-$2.jar && unzip -l /tmp/cz/$1-$2.jar | awk '{print $4}' | grep -E "nms/" | sed 's#/[^/]*$##' | sort | uniq -c | head -5
-            done; } > $OUT 2>&1
+          { for u in https://ci.citizensnpcs.co/ https://ci.citizensnpcs.co/job/Citizens2/ https://api.modrinth.com/v2/project/citizens https://api.modrinth.com/v2/search?query=citizens https://hangar.papermc.io/api/v1/projects https://www.spigotmc.org/ https://repo.papermc.io/repository/maven-public/io/papermc/paper/paper-server/maven-metadata.xml https://api.github.com/repos/CitizensDev/Citizens2/releases https://github.com/CitizensDev/Citizens2/releases; do
+              echo "$(curl -sS -o /tmp/probe.out -m 30 -w '%{http_code}' "$u") $u :: $(head -c 300 /tmp/probe.out | tr '\n' ' ')"; done
+            echo "== citizens-main 2.0.39 dist via gh"; curl -sSL https://maven.citizensnpcs.co/repo/net/citizensnpcs/citizens-main/maven-metadata.xml | head -c 100; echo; } > $OUT 2>&1
           python3 - <<'PY'
           import os
           text = open(os.environ['GITHUB_WORKSPACE'] + '/diag.txt', errors='replace').read()
