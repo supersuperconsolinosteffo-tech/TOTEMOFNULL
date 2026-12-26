@@ -53,6 +53,6 @@ if [ "$FAILED" -ne 0 ]; then
   # Publish the diagnostic lines as annotations so the failure is readable without the artifact.
   grep -E 'ERROR|WARN|TotemOfNull|Citizens|Exception|Caused by|Done \(|Missing|depend' server.log | tail -60 \
     | while IFS= read -r line; do echo "::notice title=server-log::${line}"; done
-  tail -120 server.log | while IFS= read -r line; do echo "SRV| ${line}" | cut -c1-400; done
+  tail -120 server.log | while IFS= read -r line; do echo "::notice title=SRV::${line:0:400}"; done
 fi
 exit $FAILED
