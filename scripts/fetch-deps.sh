@@ -9,6 +9,8 @@ fetch() { # url dest
   echo "fetch $1 -> $2"
   if ! curl -g -sSfL -A "$UA" --retry 3 -o "$2" "$1"; then
     echo "::error title=fetch-deps::download failed: $1"
+    local parent="${1%/*}/"
+    echo "::error title=fetch-deps-listing::$(curl -g -sSL -A "$UA" "$parent" 2>/dev/null | grep -o 'href="[^"]*"' | tr '\n' ' ' | head -c 1500)"
     return 1
   fi
 }
