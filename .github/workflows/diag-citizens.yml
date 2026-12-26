@@ -1,0 +1,27 @@
+name: Diagnose Citizens artifacts
+on:
+  workflow_dispatch:
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Inspect Citizens artifacts
+        run: |
+          set +e
+          echo "::group::maven-metadata"
+          curl -fsSL https://maven.citizensnpcs.co/repo/net/citizensnpcs/citizens-main/maven-metadata.xml | head -c 3000
+          echo "::endgroup::"
+          for v in 2.0.37-SNAPSHOT 2.0.39-SNAPSHOT; do
+            echo "::group::jar $v"
+            mkdir -p /tmp/cz && cd /tmp/cz
+            curl -fsSL -o "c-$v.jar" "https://maven.citizensnpcs.co/repo/net/citizensnpcs/citizens-main/$v/citizens-main-$v.jar" || echo "download failed"
+            ls -la "c-$v.jar" 2>/dev/null
+            unzip -l "c-$v.jar" 2>/dev/null | grep -i "nms/v1_21\|SpigotUtil\|plugin.yml" | head -30
+            unzip -l "c-$v.jar" 2>/dev/null | grep -c "nms/"
+            cd -
+            echo "::endgroup::"
+          done
+          echo "::group::metadata for 2.0.37"
+          curl -fsSL "https://maven.citizensnpcs.co/repo/net/citizensnpcs/citizens-main/2.0.37-SNAPSHOT/maven-metadata.xml" | head -c 1500
+          echo "::endgroup::"
+          ls -la ~/.m2 2>/dev/null
