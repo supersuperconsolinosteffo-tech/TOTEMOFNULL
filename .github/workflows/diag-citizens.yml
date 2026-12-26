@@ -2,29 +2,19 @@ name: Diagnose Citizens artifacts
 on:
   push:
     branches: [arena/a2bb87de-totemofnull]
-    paths: ['.github/workflows/diag-citizens.yml']
+    paths: ['.github/workflows/diag-citizens.yml', 'scripts/diag/**']
 jobs:
   diag:
     runs-on: ubuntu-latest
     steps:
-      - name: Inspect Citizens artifacts
+      - uses: actions/checkout@v4
+      - name: Inspect
         run: |
-          OUT=$GITHUB_WORKSPACE/diag.txt
-          mkdir -p /tmp/cz
-          { echo "== builds"; curl -sSL "https://ci.citizensnpcs.co/job/Citizens2/api/json?tree=builds[number,result,timestamp,building]{0,40}" | python3 -c "
-import sys,json,datetime
-d=json.load(sys.stdin)
-for b in d['builds']:
-    print(b['number'], b['result'], datetime.datetime.utcfromtimestamp(b['timestamp']/1000).date())
-" 2>&1 | head -45;
-            echo "== lastSuccessful"; curl -sSL "https://ci.citizensnpcs.co/job/Citizens2/lastSuccessfulBuild/api/json?tree=number,artifacts[fileName,relativePath]" | python3 -c "
-import sys,json
-d=json.load(sys.stdin); print('build', d.get('number'))
-for a in d.get('artifacts',[]): print(a['relativePath'])" 2>&1 | head -30; } > $OUT 2>&1
-          python3 - <<'PY'
+          python3 scripts/diag/citizens_jenkins.py || echo "script failed" > diag.txt
+          python3 -c "
           import os
-          text = open(os.environ['GITHUB_WORKSPACE'] + '/diag.txt', errors='replace').read()
-          def esc(t): return t.replace('%','%25').replace('\r','%0D').replace('\n','%0A')
+          text = open('diag.txt', errors='replace').read()
+          def esc(t): return t.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
           for i in range(0, len(text), 2800):
               print('::error title=diag-%d::' % (i // 2800) + esc(text[i:i+2800]))
-          PY
+          "
