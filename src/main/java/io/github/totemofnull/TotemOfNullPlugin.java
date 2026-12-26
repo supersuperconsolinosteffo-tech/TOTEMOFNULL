@@ -143,9 +143,9 @@ public final class TotemOfNullPlugin extends JavaPlugin {
             getLogger().severe("Citizens is required but is missing or disabled. Install Citizens (citizens-main).");
             ok = false;
         }
+        // WorldEdit/FAWE is a soft dependency: without it only /null build is refused, everything else runs.
         if (!isEnabledPlugin("WorldEdit") && !isEnabledPlugin("FastAsyncWorldEdit")) {
-            getLogger().severe("WorldEdit or FastAsyncWorldEdit is required for schematic parsing.");
-            ok = false;
+            getLogger().warning("WorldEdit or FastAsyncWorldEdit is not enabled; /null build is unavailable.");
         }
         if (!isEnabledPlugin("Sentinel")) {
             getLogger().info("Sentinel is not installed. TotemOfNull uses its own built-in combat (documented fallback).");

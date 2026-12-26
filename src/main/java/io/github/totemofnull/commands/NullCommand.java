@@ -197,6 +197,10 @@ public final class NullCommand implements CommandExecutor {
 
     /** Parses the schematic off the main thread, then starts the session back on the main thread. */
     private boolean startBuild(Player player, Army army, String name) {
+        if (!plugin.getServer().getPluginManager().isPluginEnabled("WorldEdit")
+                && !plugin.getServer().getPluginManager().isPluginEnabled("FastAsyncWorldEdit")) {
+            return fail(player, "Construction needs WorldEdit or FastAsyncWorldEdit, which is not enabled.");
+        }
         if (pendingBuildLock.putIfAbsent(player.getUniqueId(), Boolean.TRUE) != null) {
             return fail(player, "A schematic is already being loaded for you.");
         }
