@@ -1,0 +1,93 @@
+# TotemOfNull configuration.
+# Hard lore rules (Commander names of 9 characters, Thorns prohibited, FLOW trim pattern,
+# APEX names made of underscores only) are enforced in code and cannot be overridden here.
+
+general:
+  debug: false
+  max-army-size: 20
+
+compatibility:
+  target-profile: latest-stable
+  strict-dependency-check: true
+
+combat:
+  enabled: true
+  aggro-range: 35
+  disengage-range: 35
+  friendly-fire: false
+  protect-leader: true
+  protect-allies: true
+
+army:
+  default-mode: FOLLOW
+  follow-distance: 3.0
+  guard-radius: 12.0
+
+skins:
+  # Base64 texture and signature for a fully black skin. Leave empty to report the
+  # missing skin instead of silently applying a player skin.
+  texture: ""
+  signature: ""
+
+naming:
+  soldier:
+    min-length: 12
+    max-length: 16
+  general:
+    min-length: 8
+    max-length: 12
+  commander:
+    format: "____{LETTER}____"
+  apex:
+    enabled: true
+    length: 9
+    allowed-lengths: [8, 9, 10]
+
+armor:
+  material: NETHERITE
+  trim-pattern: FLOW
+  soldier-trim: NETHERITE
+  general-chestplate-trim: REDSTONE
+  commander-chestplate-trim: QUARTZ
+  apex-chestplate-trim: QUARTZ
+  leader-profile:
+    enabled: false
+    trim-material: EMERALD
+  prohibit-thorns: true
+
+equipment:
+  max-legitimate-enchantments: true
+  golden-apples: 16
+  ender-pearls: 16
+  food: 64
+  potions: true
+  shields: true
+  advanced-crossbows: true
+  commander-mace: true
+  commander-elytra: true
+
+building:
+  enabled: true
+  max-blocks-per-second-per-bot: 4
+  min-blocks-per-second-per-bot: 2
+  max-global-placements-per-tick: 20
+  pause-on-combat: true
+  preserve-completed-blocks: true
+  skip-air: true
+  retry-limit: 3
+  tactical-teleport-enabled: true
+
+totem:
+  curse-of-vanishing: true
+  void-link-mode: ACTIVATION_ONLY   # ACTIVATION_ONLY | TOTEM_DESTROYED | ADMIN_RECALL
+  unique-per-world: false
+
+effects:
+  void-link-particles: true
+  void-link-sounds: true
+  building-particles: true
+  tactical-teleport-particles: true
+
+persistence:
+  enabled: true
+  autosave-interval-seconds: 60
