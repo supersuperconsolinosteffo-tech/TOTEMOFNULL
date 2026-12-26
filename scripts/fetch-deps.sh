@@ -20,8 +20,10 @@ fetch() { # url dest
   fi
 }
 
-# Paper 1.21.11 server (latest STABLE build from the Fill v3 API; the legacy v2 API is sunset).
-PAPER_URL=$(curl -sSfL https://fill.papermc.io/v3/projects/paper/versions/1.21.11/builds/latest \
+# Paper 1.21.11, pinned to build 133 (verified with Citizens 4200 and Sentinel 534). Pinning avoids drift:
+# "latest" moved to a build the pinned Citizens/Sentinel jars were not verified against.
+PAPER_BUILD=133
+PAPER_URL=$(curl -sSfL https://fill.papermc.io/v3/projects/paper/versions/1.21.11/builds/$PAPER_BUILD \
   | python3 -c "import sys,json; print(json.load(sys.stdin)['downloads']['server:default']['url'])")
 fetch "$PAPER_URL" "$DEPS_DIR/paper.jar"
 
