@@ -48,11 +48,9 @@ if grep -q 'TotemOfNull disabled' server.log; then
 else
   echo "FAIL: TotemOfNull did not shut down cleanly." >&2; FAILED=1
 fi
-echo "::notice title=server-exit::exit code ${SERVER_EXIT:-unknown}"
+echo "::error title=server-exit::exit code ${SERVER_EXIT:-unknown} failed=${FAILED}"
 if [ "$FAILED" -ne 0 ]; then
   # Publish the diagnostic lines as annotations so the failure is readable without the artifact.
-  grep -E 'ERROR|WARN|TotemOfNull|Citizens|Exception|Caused by|Done \(|Missing|depend' server.log | tail -60 \
-    | while IFS= read -r line; do echo "::notice title=server-log::${line}"; done
   # Pack the tail into a few multi-line annotations (GitHub keeps only a limited number per step).
   python3 - <<'PY'
 import re
@@ -62,7 +60,7 @@ def esc(t):
     return t.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
 size = 3000
 for i in range(0, len(text), size):
-    print('::notice title=SRV-' + str(i // size) + '::' + esc(text[i:i + size]))
+    print('::error title=SRV-' + str(i // size) + '::' + esc(text[i:i + size]))
 PY
 fi
 exit $FAILED
