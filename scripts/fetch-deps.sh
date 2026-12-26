@@ -7,7 +7,10 @@ mkdir -p "$DEPS_DIR"
 UA='Mozilla/5.0 (X11; Linux x86_64) Chrome/120.0'
 fetch() { # url dest
   echo "fetch $1 -> $2"
-  curl -g -sSfL -A "$UA" --retry 3 -o "$2" "$1"
+  if ! curl -g -sSfL -A "$UA" --retry 3 -o "$2" "$1"; then
+    echo "::error title=fetch-deps::download failed: $1"
+    return 1
+  fi
 }
 
 # Paper 1.21.11 server (latest STABLE build from the Fill v3 API; the legacy v2 API is sunset).
@@ -22,7 +25,9 @@ fetch "https://ci.citizensnpcs.co/job/Citizens2/4200/artifact/dist/target/Citize
 fetch "https://ci.citizensnpcs.co/job/Sentinel/534/artifact/target/Sentinel-2.9.4-SNAPSHOT-b534.jar" "$DEPS_DIR/Sentinel.jar"
 
 # WorldEdit 7.4.6 Bukkit plugin (EngineHub Maven repository).
-fetch "https://maven.enginehub.org/repo/com/sk89q/worldedit/worldedit-bukkit/7.4.6/worldedit-bukkit-7.4.6-dist.jar" "$DEPS_DIR/WorldEdit.jar"
+WE_BASE="https://maven.enginehub.org/repo/com/sk89q/worldedit/worldedit-bukkit/7.4.6"
+fetch "$WE_BASE/worldedit-bukkit-7.4.6-dist.jar" "$DEPS_DIR/WorldEdit.jar" \
+  || fetch "$WE_BASE/worldedit-bukkit-7.4.6.jar" "$DEPS_DIR/WorldEdit.jar"
 
 # Compile-time only: Sentinel API jar into the local Maven repository.
 if command -v mvn >/dev/null 2>&1; then
