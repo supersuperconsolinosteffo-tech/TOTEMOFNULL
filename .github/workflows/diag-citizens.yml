@@ -10,9 +10,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Inspect
         run: |
-          python3 scripts/diag/citizens_jenkins.py; curl -sSvk -m 20 https://ci.citizensnpcs.co/job/Citizens2/api/json 2>&1 | head -20 >> diag.txt
+          python3 scripts/diag/citizens_jenkins.py
           python3 -c "
-          import os
           text = open('diag.txt', errors='replace').read()
           def esc(t): return t.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
           for i in range(0, len(text), 2800):
