@@ -54,11 +54,13 @@ if [ "$FAILED" -ne 0 ]; then
   # Pack the tail into a few multi-line annotations (GitHub keeps only a limited number per step).
   python3 - <<'PY'
 import re
-lines = open('server.log', encoding='utf-8', errors='replace').read().splitlines()[-200:]
+noise = ('ResponseProcessCookies', 'Downloading https://', 'Loaded library', 'No key layers')
+lines = [l[:300] for l in open('server.log', encoding='utf-8', errors='replace').read().splitlines()
+         if not any(n in l for n in noise)][-90:]
 text = '\n'.join(lines)
 def esc(t):
     return t.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-size = 3000
+size = 2800
 for i in range(0, len(text), size):
     print('::error title=SRV-' + str(i // size) + '::' + esc(text[i:i + size]))
 PY
