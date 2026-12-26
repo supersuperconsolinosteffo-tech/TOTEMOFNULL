@@ -1,74 +1,57 @@
 # TotemOfNull
 
-A Paper plugin that recreates the NULL army and the Totem of Null from Unstable SMP: Citizens NPC soldiers with ranks, a custom totem that controls the army, automatic combat, and schematic construction through NPC builders.
+A Paper plugin for Minecraft 1.21.11 that adds a Totem of Null, a Void Link revival mechanic, and a NULL NPC army built on Citizens.
 
-**Status:** the plugin builds and its unit tests pass in CI. It has not yet been run on a live server with its dependencies, so in-game behaviour is unverified. See [IMPLEMENTATION_REPORT.md](IMPLEMENTATION_REPORT.md) for the detailed state.
+**Status:** the plugin builds and loads on a live Paper 1.21.11 server in CI. The in-world NPC, combat, construction and persistence features are implemented in source but have not been verified in a live world. See [IMPLEMENTATION_REPORT.md](IMPLEMENTATION_REPORT.md) for the exact state.
 
 ## Requirements
 
-- Java 21 (the plugin targets release 21)
-- Paper 1.21.8 (the API pin used for compilation)
-- Citizens `citizens-main` 2.0.39-SNAPSHOT (required)
-- WorldEdit or FastAsyncWorldEdit (optional; needed only for `/null build`)
-- Sentinel (optional; not integrated, built-in combat is used)
+- Java 21
+- Paper 1.21.11
+- Citizens 2.0.42 (official dist build with NMS bridges)
+- Sentinel 2.9.4
+- WorldEdit or FastAsyncWorldEdit (soft dependency; runtime unverified)
 
-Citizens is a hard requirement. Without it, the plugin logs an error and disables itself. WorldEdit and FAWE are soft dependencies. Without them, the plugin still loads and `/null build` reports that construction is unavailable.
+## Build
 
-## Building
-
+```bash
+scripts/fetch-deps.sh   # downloads the pinned Paper, Citizens and Sentinel jars into server-deps/
+mvn -B clean verify     # produces target/TotemOfNull.jar
 ```
-mvn -B clean verify
-```
 
-The output is `target/TotemOfNull.jar`. The build runs the unit tests.
+`fetch-deps.sh` downloads Paper from Fill v3, Citizens from the official Jenkins dist, and Sentinel from Jenkins, then installs the Sentinel API into the local Maven repository.
 
-Continuous integration (`.github/workflows/build.yml`) runs the same command on JDK 21. It uploads the jar as the `TotemOfNull` artifact.
+## Continuous integration
 
-## Installing
+`.github/workflows/build.yml` runs two jobs:
 
-1. Put `TotemOfNull.jar` in the server's `plugins/` directory, along with Citizens.
-2. Start the server once to generate `plugins/TotemOfNull/config.yml`.
-3. Optional: place `.schem` files in `plugins/TotemOfNull/schematics/` for `/null build`.
+1. **Build and unit tests (JDK 21)**: fetches dependencies, runs `mvn -B clean verify`, publishes Maven errors as annotations, and uploads `TotemOfNull.jar`.
+2. **Live server test (Paper 1.21.11)**: runs only after the build succeeds. It starts a headless Paper server, checks that Citizens, Sentinel and TotemOfNull enable without errors, and checks a clean shutdown.
 
 ## Commands
 
-All commands use `/null`. Tab completion is available.
-
-| Command | Purpose |
-|---|---|
-| `/null spawn` | Spawn the army around you. |
-| `/null follow` / `guard` / `passive` | Set the army's behaviour. |
-| `/null regroup` | Gather the army at your position. |
-| `/null build <schematic>` | Load a schematic and have the army build it with NPC builders. |
-| `/null build resume` / `cancel` / `status` | Control the active build. |
-| `/null killall` | Remove all army NPCs. |
-| `/null promote` | Promote a soldier to the next rank. |
-| `/null give` | Give a Totem of Null. |
-| `/null voidlink` | Void Link controls. |
-
-There is no attack command. Combat is automatic.
-
-Permissions are defined in `plugin.yml`. `/null give` and `/null voidlink` require `totemofnull.admin`, which also grants the other subcommand permissions.
+`/null` with subcommands `spawn`, `follow`, `guard`, `passive`, `regroup`, `build`, `killall`, `promote`, `give`. Permissions are under `totemofnull.*` (see `plugin.yml`).
 
 ## Configuration
 
-`config.yml` covers combat ranges and cooldowns, army size, skin and naming options, armor and enchantment policy, building settings, the Totem of Null and Void Link mode, and persistence. Fixed rules are enforced regardless of config:
+See `src/main/resources/config.yml`. Friendly fire is always disabled and Thorns is always prohibited; the plugin reports any override as a validation error.
 
-- Friendly fire is off.
-- Thorns is never allowed on armor.
-- The armor trim pattern is FLOW.
+## Project layout
 
-Attempts to override these are reported as configuration errors at startup.
+```
+src/main/java/io/github/totemofnull/
+  commands/       /null command and tab completion
+  combat/         target validation, friendly-fire protection, projectile tracking
+  config/         plugin settings
+  construction/   schematic loading, build plan, build queue, NPC placement
+  core/           armies, bots, registry, state
+  listeners/      Bukkit event listeners
+  npc/            NPC creation, equipment, skins, promotion, names
+  persistence/    YAML data manager
+  totem/          Totem of Null identity, factory, Void Link
+  util/           helpers
+```
 
-## Design notes
+## Tests
 
-- The Totem of Null is identified by its PersistentDataContainer tags. Vanilla totems and copies without the tags are rejected.
-- Void Link modes: `ACTIVATION_ONLY`, `TOTEM_DESTROYED`, `ADMIN_RECALL`.
-- Construction does not paste schematics. NPC builders walk to each block and place it through a shared task queue. Combat pauses construction. Construction resumes after combat.
-- Persistence stores armies, NPC metadata, ownership, ranks, settings, and build progress in YAML. Live entities are never serialized.
-
-## Development
-
-- Source: `src/main/java/io/github/totemofnull/`
-- Tests: `src/test/java/io/github/totemofnull/`
-- `scripts/smoke-test.sh` starts a headless Paper server with the built plugin. It is used by the informational smoke job in CI.
+52 JUnit 5 unit tests cover name rules, rank and state transitions, trim selection, enchantments and Thorns, totem identification, the army registry, combat rules, friendly-fire, the build queue, and persistence. They do not exercise live Bukkit, Citizens, or WorldEdit behaviour.
