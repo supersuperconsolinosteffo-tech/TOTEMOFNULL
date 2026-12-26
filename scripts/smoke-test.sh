@@ -26,7 +26,9 @@ else
   kill "$SERVER_PID" 2>/dev/null
 fi
 exec 3>&-
-wait "$SERVER_PID" 2>/dev/null
+wait "$SERVER_PID"
+SERVER_EXIT=$?
+echo "server exit code: ${SERVER_EXIT}"
 
 echo "----- relevant server log lines -----"
 grep -E 'TotemOfNull|Citizens|WorldEdit|FastAsyncWorldEdit|Restored|Done \(' server.log | head -80
@@ -46,6 +48,9 @@ if grep -q 'TotemOfNull disabled' server.log; then
 else
   echo "FAIL: TotemOfNull did not shut down cleanly." >&2; FAILED=1
 fi
+echo "::notice title=server-exit::exit code ${SERVER_EXIT:-unknown}"
+echo "===== full server.log (last 150 lines) ====="
+tail -150 server.log
 if [ "$FAILED" -ne 0 ]; then
   # Publish the diagnostic lines as annotations so the failure is readable without the artifact.
   grep -E 'ERROR|WARN|TotemOfNull|Citizens|Exception|Caused by|Done \(|Missing|depend' server.log | tail -60 \
