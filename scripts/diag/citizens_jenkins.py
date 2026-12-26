@@ -1,20 +1,26 @@
-import datetime, json, traceback, urllib.request
+import re, subprocess
 
-import subprocess
 def get(url):
-    return subprocess.run(['curl', '-g', '-sSfL', '-A', 'Mozilla/5.0 (X11; Linux x86_64) Chrome/120.0', url],
-                          check=True, capture_output=True, text=True, timeout=120).stdout
+    r = subprocess.run(['curl', '-g', '-sSL', '-A', 'Mozilla/5.0 (X11; Linux x86_64) Chrome/120.0', '-w', '\n__HTTP__%{http_code}', url],
+                       capture_output=True, text=True, timeout=120)
+    return r.stdout
 
-try:
-    out = []
-    data = json.loads(get('https://ci.citizensnpcs.co/job/Citizens2/api/json?tree=builds[number,result,timestamp]'))
-    out.append('== builds (number result date)')
-    for b in data['builds']:
-        out.append('%s %s %s' % (b['number'], b['result'], datetime.datetime.fromtimestamp(b['timestamp'] / 1000, datetime.timezone.utc).date()))
-    last = json.loads(get('https://ci.citizensnpcs.co/job/Citizens2/lastSuccessfulBuild/api/json?tree=number,artifacts[relativePath]'))
-    out.append('== lastSuccessfulBuild %s' % last.get('number'))
-    for a in last.get('artifacts', []):
-        out.append(a['relativePath'])
-except Exception:
-    out = ['ERROR', traceback.format_exc()]
+out = []
+for u in ['https://ci.citizensnpcs.co/job/Citizens2/',
+          'https://ci.citizensnpcs.co/job/Citizens2/api/json',
+          'https://ci.citizensnpcs.co/job/Citizens2/lastSuccessfulBuild/',
+          'https://ci.citizensnpcs.co/job/Citizens2/lastSuccessfulBuild/artifact/',
+          'https://ci.citizensnpcs.co/job/Citizens2/lastSuccessfulBuild/api/json']:
+    body = get(u)
+    code = body.rsplit('__HTTP__', 1)[-1]
+    text = body.rsplit('__HTTP__', 1)[0]
+    out.append('== %s -> %s (%d bytes)' % (u, code, len(text)))
+    builds = sorted(set(re.findall(r'/job/Citizens2/(\d+)/', text)), key=int)
+    if builds:
+        out.append('builds seen: ' + ' '.join(builds[-40:]))
+    arts = sorted(set(re.findall(r'href="([^"]*\.jar)"', text)))
+    if arts:
+        out.append('jars: ' + ' '.join(arts[:30]))
+    if '__' not in text:
+        out.append(text[:300])
 open('diag.txt', 'w').write('\n'.join(out) + '\n')
