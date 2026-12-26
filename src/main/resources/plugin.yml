@@ -4,19 +4,18 @@ main: io.github.totemofnull.TotemOfNullPlugin
 api-version: '1.21'
 description: Recreates the NULL army and Totem of Null from Unstable SMP.
 author: TotemOfNull contributors
-# Citizens is essential. Sentinel and FastAsyncWorldEdit/WorldEdit are required
-# for the full feature set; startup checks report any that are missing.
 depend: [Citizens]
-softdepend: [Sentinel, FastAsyncWorldEdit, WorldEdit]
+softdepend: [WorldEdit, FastAsyncWorldEdit, Sentinel]
 
 commands:
   null:
     description: Manage your NULL army.
-    usage: /null <spawn|follow|guard|passive|regroup|build|killall|promote|give>
+    usage: /null <spawn|follow|guard|passive|regroup|build|killall|promote|give|voidlink>
     permission: totemofnull.use
 
 permissions:
   totemofnull.use:
+    description: Basic access to /null.
     default: true
   totemofnull.spawn:
     default: op
@@ -35,6 +34,7 @@ permissions:
   totemofnull.promote:
     default: op
   totemofnull.admin:
+    description: Gives totems and runs administrative Void Link recalls.
     default: op
     children:
       totemofnull.use: true

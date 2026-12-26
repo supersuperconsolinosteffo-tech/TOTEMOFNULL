@@ -3,7 +3,9 @@ package io.github.totemofnull.construction;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.UUID;
 
 /**
@@ -139,6 +141,28 @@ public final class BuildTaskQueue {
             }
         }
         return released;
+    }
+
+    /** Durable progress only: COMPLETED and FAILED tasks by index. Claims are never persisted. */
+    public synchronized Map<Integer, Status> snapshotProgress() {
+        Map<Integer, Status> progress = new TreeMap<>();
+        for (Task t : tasks) {
+            if (t.status == Status.COMPLETED || t.status == Status.FAILED) {
+                progress.put(t.index, t.status);
+            }
+        }
+        return progress;
+    }
+
+    /** Restores durable progress recorded by {@link #snapshotProgress()}. Must be called before any claim. */
+    public synchronized void restoreProgress(Map<Integer, Status> progress) {
+        for (Task t : tasks) {
+            Status s = progress.get(t.index);
+            if (s == Status.COMPLETED || s == Status.FAILED) {
+                t.status = s;
+                t.owner = null;
+            }
+        }
     }
 
     public synchronized int count(Status status) {
