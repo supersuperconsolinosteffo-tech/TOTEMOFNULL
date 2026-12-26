@@ -33,8 +33,10 @@ fetch "$WE_BASE/worldedit-bukkit-7.4.6-dist.jar" "$DEPS_DIR/WorldEdit.jar" \
 
 # Compile-time only: Sentinel API jar into the local Maven repository.
 if command -v mvn >/dev/null 2>&1; then
-  mvn -B -q install:install-file -Dfile="$DEPS_DIR/Sentinel.jar" -DgroupId=org.mcmonkeyprojects \
-    -DartifactId=sentinel -Dversion=2.9.4-SNAPSHOT -Dpackaging=jar -DgeneratePom=true
+  mvn -B install:install-file -Dfile="$DEPS_DIR/Sentinel.jar" -DgroupId=org.mcmonkeyprojects \
+    -DartifactId=sentinel -Dversion=2.9.4-SNAPSHOT -Dpackaging=jar -DgeneratePom=true \
+    || { echo "::error title=fetch-deps::Sentinel install-file failed"; exit 1; }
 fi
 
+ls -la "$DEPS_DIR"
 sha256sum "$DEPS_DIR"/*.jar
