@@ -31,10 +31,9 @@ fetch "https://ci.citizensnpcs.co/job/Citizens2/4200/artifact/dist/target/Citize
 # Sentinel 2.9.4 developmental build 534 (Jenkins).
 fetch "https://ci.citizensnpcs.co/job/Sentinel/534/artifact/target/Sentinel-2.9.4-SNAPSHOT-b534.jar" "$DEPS_DIR/Sentinel.jar"
 
-# WorldEdit 7.4.6 Bukkit plugin (EngineHub Maven repository).
-WE_BASE="https://maven.enginehub.org/repo/com/sk89q/worldedit/worldedit-bukkit/7.4.6"
-fetch "$WE_BASE/worldedit-bukkit-7.4.6-dist.jar" "$DEPS_DIR/WorldEdit.jar" \
-  || fetch "$WE_BASE/worldedit-bukkit-7.4.6.jar" "$DEPS_DIR/WorldEdit.jar"
+# WorldEdit 7.3.19 Bukkit plugin (EngineHub Maven repository). 7.4.x is Java 25 bytecode and is not used.
+WE_BASE="https://maven.enginehub.org/repo/com/sk89q/worldedit/worldedit-bukkit/7.3.19"
+fetch "$WE_BASE/worldedit-bukkit-7.3.19.jar" "$DEPS_DIR/WorldEdit.jar"
 
 # Compile-time only: Sentinel API jar into the local Maven repository.
 if command -v mvn >/dev/null 2>&1; then
