@@ -53,6 +53,16 @@ if [ "$FAILED" -ne 0 ]; then
   # Publish the diagnostic lines as annotations so the failure is readable without the artifact.
   grep -E 'ERROR|WARN|TotemOfNull|Citizens|Exception|Caused by|Done \(|Missing|depend' server.log | tail -60 \
     | while IFS= read -r line; do echo "::notice title=server-log::${line}"; done
-  tail -120 server.log | while IFS= read -r line; do echo "::notice title=SRV::${line:0:400}"; done
+  # Pack the tail into a few multi-line annotations (GitHub keeps only a limited number per step).
+  python3 - <<'PY'
+import re
+lines = open('server.log', encoding='utf-8', errors='replace').read().splitlines()[-200:]
+text = '\n'.join(lines)
+def esc(t):
+    return t.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+size = 3000
+for i in range(0, len(text), size):
+    print('::notice title=SRV-' + str(i // size) + '::' + esc(text[i:i + size]))
+PY
 fi
 exit $FAILED
