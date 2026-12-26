@@ -2,3 +2,6 @@ target/
 *.class
 .idea/
 *.iml
+server-deps/
+server/
+smoke-artifacts/

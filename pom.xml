@@ -13,11 +13,12 @@
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <!-- Paper 1.21.4 is the first release with the FLOW armor trim pattern, and needs Java 21. -->
+        <!-- Runtime stack (see docs/COMPATIBILITY.md): Paper 1.21.11 (R7 NMS bridge in Citizens 2.0.42). Java 21. -->
         <maven.compiler.release>21</maven.compiler.release>
-        <paper.api.version>1.21.8-R0.1-SNAPSHOT</paper.api.version>
-        <citizens.version>2.0.39-SNAPSHOT</citizens.version>
-        <worldedit.version>7.3.13</worldedit.version>
+        <paper.api.version>1.21.11-R0.1-SNAPSHOT</paper.api.version>
+        <citizens.version>2.0.42-SNAPSHOT</citizens.version>
+        <sentinel.version>2.9.4-SNAPSHOT</sentinel.version>
+        <worldedit.version>7.4.6</worldedit.version>
         <junit.version>5.11.4</junit.version>
     </properties>
 
@@ -63,6 +64,13 @@
             <scope>provided</scope>
         </dependency>
 
+        <!-- Sentinel is not on Maven Central. scripts/fetch-deps.sh installs the official Jenkins build into the local repository. -->
+        <dependency>
+            <groupId>org.mcmonkeyprojects</groupId>
+            <artifactId>sentinel</artifactId>
+            <version>${sentinel.version}</version>
+            <scope>provided</scope>
+        </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
