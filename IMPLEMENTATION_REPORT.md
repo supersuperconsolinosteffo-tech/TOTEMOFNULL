@@ -1,65 +1,77 @@
-# TotemOfNull — Implementation Report (Status: partial, unverified build)
+# TotemOfNull — Implementation Report
 
-This report separates what is written, what has been verified, and what is missing.
-No test results are claimed beyond what is stated here.
+Status is split into four levels. Each claim below is tagged with the level it has reached.
 
-## Environment limits encountered
+- **Implemented**: source code exists and is wired into the plugin.
+- **Compiled**: the code compiles in GitHub Actions (JDK 21, Maven) against the pinned dependencies.
+- **Tested**: JUnit tests run and pass in GitHub Actions.
+- **Unverified**: not exercised on a running server with the real dependencies.
 
-The build sandbox could not be used to compile or run the project:
+Last verified CI run: Build workflow run `51993645814` on branch `arena/a2bb87de-totemofnull`, commit `6c8a53e`. Build job: success. Smoke job: failure, informational (see section 5).
 
-- No JDK compiler is available. The only Java runtime obtainable from PyPI (`jdk4py`, Java 25)
-  lacks `jdk.compiler`, so `javac` and `mvn` could not be run.
-- Maven Central, the PaperMC repository, the Citizens repository, and the Adoptium/GitHub
-  release-asset hosts were unreachable (TLS/connection failures). Paper, Citizens, Sentinel and
-  FastAsyncWorldEdit jars could therefore not be fetched.
+## 1. Dependency pins and why
 
-As a result, **no code in this repository has been compiled or executed.**
+| Dependency | Pin | Reason |
+|---|---|---|
+| Paper API | `1.21.8-R0.1-SNAPSHOT` (provided) | Matches the Citizens pin below. |
+| Citizens | `net.citizensnpcs:citizens-main:2.0.39-SNAPSHOT` (provided) | Targets craftbukkit 1.21.8 in its Citizens2 history, Java 8 bytecode. |
+| WorldEdit | `com.sk89q.worldedit:worldedit-core:7.3.13` (provided) | Clipboard and format APIs. The Bukkit plugin jar is not bundled. |
+| JUnit | 5.11.4 | Unit tests. |
+| Java | release 21 | Plugin target. |
 
-## Status by area
+Pins were chosen from the Citizens2 git history (`main/pom.xml`, `craftbukkit.version` per commit). Versions tried and rejected, with evidence from CI logs:
 
-| Area | Status |
-|---|---|
-| Maven descriptor (`pom.xml`) | Written. Paper API `1.21.4-R0.1-SNAPSHOT` (provided) and JUnit 5 declared. **Not built.** |
-| `plugin.yml`, `config.yml` | Written from the specification. Config values are not yet loaded or validated in code. |
-| `NullRank` | Written. Compiles by inspection only. |
-| `NullNameGenerator` (+ validation) | Written with rule-enforcing validation and bounded regeneration. Unit tests written, **not run**. |
-| `ArmorTrimSpec` (per-rank trim table, Emerald leader profile) | Written as pure data. Bukkit trim application (`NullArmorTrimManager`) **not implemented**. |
-| `EnchantmentPolicy` (max levels, Thorns stripping/validation) | Written as pure data. Applying enchantments to real items **not implemented**. |
-| `BotState` (state set and transition rules) | Written. Bot controller and Citizens integration **not implemented**. |
-| `BuildTaskQueue` (atomic claims, retries, release on death/combat) | Written, thread-safe. Schematic parsing and NPC construction **not implemented**. |
-| `TotemOfNullPlugin` | Dependency detection and warning only. |
-| Totem item / PDC identity / Void Link (`EntityResurrectEvent`) | **Not implemented.** |
-| Citizens NPC creation, skins, equipment, navigation | **Not implemented.** |
-| Sentinel combat integration, friendly fire, projectile tracking | **Not implemented.** |
-| Schematic loading via FAWE/WorldEdit clipboard | **Not implemented.** |
-| Commands (`/null ...`) and permissions | Declared in `plugin.yml` only; no executor. |
-| Persistence (YAML / DataManager) | **Not implemented.** |
+- Citizens `2.0.38-SNAPSHOT` (targets 1.21.5): enable fails on Paper 1.21.4 with `IllegalStateException` in `SpigotUtil.getMinecraftPackage`.
+- Citizens `2.0.37-SNAPSHOT` (targets 1.21.4): same exception on Paper 1.21.4.
+- Citizens `2.0.45-SNAPSHOT` (targets Paper 26.x, Java 25 class files): Paper 1.21.4's bundled remapper cannot read version-69 classes and rejects the jar.
+- Citizens `2.0.39-SNAPSHOT` on Paper 1.21.8: the same `getMinecraftPackage` exception.
 
-## Compatibility matrix
+## 2. Implemented
 
-None verified. Target intent: Paper 1.21.x on Java 21. Citizens, Sentinel and FAWE/WorldEdit
-versions have **not** been selected or tested. Do not rely on any compatibility claim.
+Source under `src/main/java/io/github/totemofnull/`:
 
-## Test results
+- **Totem of Null** (`totem/`): PersistentDataContainer identity (namespaced keys, identity marker, version, army and owner UUIDs). Vanilla totems and tag-less copies are rejected. Void Link policies `ACTIVATION_ONLY`, `TOTEM_DESTROYED`, `ADMIN_RECALL`. Custom name/lore and Curse of Vanishing are applied in `NullTotemFactory`.
+- **Army and NPC model** (`core/`, `npc/`): army registry (one army per leader, one bot per UUID, one bot per Citizens NPC id), state machine with rejected transitions out of `DEAD`, promotion that computes name and equipment before changing fields and rolls back on failure. Username generation for Soldier, General, Commander and APEX formats, with no obfuscation codes.
+- **Equipment** (`npc/`): FLOW trim pattern, rank-specific armor trims (Soldier Netherite, General Redstone chestplate, Commander/APEX Quartz chestplate), enchantment policy, Thorns stripped and rejected.
+- **Combat** (`combat/`, `listeners/`): automatic assist and defense, target validation, friendly-fire prevention (pure Java logic), projectile ownership tracking, disengage/regroup, construction pause on combat and resume when combat ends.
+- **Construction** (`construction/`): schematic file resolution with size limit, WorldEdit clipboard parsing (no paste), deterministic `BuildPlan`, shared `BuildTaskQueue` with claims, progress snapshots and restore, recovery order (repath, tactical teleport when enabled, fail). Block placement is one block per cooldown by builder NPCs.
+- **Commands** (`commands/`): `/null` with `spawn`, `follow`, `guard`, `passive`, `regroup`, `build <schematic>|resume|cancel|status`, `killall`, `promote`, `give`, `voidlink`, permission checks and tab completion. There is no `/null attack` command, as required.
+- **Persistence** (`persistence/DataManager`): YAML with format version 1, armies and builds sections, atomic save via temp file and move. Live entities are never serialized. Transient bot states are saved as FOLLOW, GUARD or PASSIVE.
+- **Bootstrap** (`TotemOfNullPlugin`): dependency check (Citizens required; WorldEdit/FAWE optional with a warning; Sentinel optional and reported as not installed), service wiring, listener and command registration, tick tasks, asynchronous file writes with main-thread snapshots, and restore of persisted state.
+- **Configuration**: `src/main/resources/config.yml` (loaded by `config/PluginSettings`) and `src/main/resources/plugin.yml`.
 
-- Unit tests written: `NullNameGeneratorTest`, `ArmorAndEnchantmentTest`, `BotStateTest`,
-  `BuildTaskQueueTest`.
-- **Executed: none.** These tests have not been compiled or run.
+Behaviour notes:
 
-## Lore and design notes
+- Friendly-fire is forced off, and Thorns prohibition and the FLOW trim pattern are fixed. Attempts to override these are reported as configuration errors.
+- Sentinel is not integrated. TotemOfNull uses its own built-in combat logic.
 
-- Trim pattern FLOW, Netherite material, Redstone (General) and Quartz (Commander/APEX)
-  chestplate trims follow the specification. The specification's references were not
-  re-verified in this session.
-- APEX is a plugin-specific rank, not a confirmed canonical lore rank.
-- The Emerald leader profile is optional and disabled by default.
+## 3. Compiled
 
-## Known limitations and open items
+- `mvn -B clean verify` succeeds in GitHub Actions on JDK 21 (temurin) with the pins above.
+- `target/TotemOfNull.jar` is produced and uploaded as the `TotemOfNull` artifact (126,115 bytes in the latest run).
+- Compiler lint is on (`-Xlint:all`). Warnings are not errors. `-Werror` was removed because it would turn deprecation warnings (for example `BlockVector3.getX()` and `TrimPattern.getKey()` in WorldEdit and Paper) into build failures.
 
-1. Build and test with a JDK 21 and network access to Maven Central and the Paper, Citizens
-   and FAWE repositories.
-2. Verify exact Citizens, Sentinel and FAWE/WorldEdit coordinates and versions before adding
-   them to `pom.xml` (they are intentionally absent for now).
-3. Implement the Totem, NPC, combat, construction and persistence layers listed above.
-4. Verify the Minecraft armor trim and enchantment key names against the selected Paper version
-   before relying on them in Bukkit code (the pure-data layer uses lowercase snake_case keys).
+## 4. Tested
+
+- Maven surefire in CI: **52 tests, 0 failures, 0 errors, 0 skipped**.
+  - `TotemIdentityTest` (5), `BotStateTest` (5), `ArmyRegistryTest` (6), plus the other classes restored from the repository history and the new `CombatRulesTest`, `SchematicSafetyAndQueueTest`, `DataManagerTest`, and `ArmorAndEnchantmentTest` and `NullNameGeneratorTest` from the earlier commit.
+- Coverage areas: username rules, rank transitions, trim selection, enchantments and Thorns, totem identification and activation, ownership, combat targeting, friendly-fire, build queue concurrency, interruption and recovery, persistence round-trip.
+
+These tests use pure Java types and do not load a server. They do not prove in-game behaviour.
+
+## 5. Unverified
+
+- **Runtime on a server.** The CI smoke job (`Runtime smoke test`) boots Paper 1.21.8, copies Citizens and the built plugin, and checks enable and disable. It **fails** at Citizens startup. Citizens throws `IllegalStateException` in `SpigotUtil.getMinecraftPackage` on every pinned snapshot tried, so TotemOfNull correctly logs "Citizens is required" and disables itself. The smoke job is `continue-on-error: true` so the failure stays visible without masking the build result. Because Citizens never enables, no NPC, combat, totem, or build behavior has run on a server.
+- **WorldEdit and FAWE.** WorldEdit is not installed in the smoke server. Clipboard reading has compiled, but it has not been run against a real `.schem` file.
+- **Construction.** Block placement by NPCs, pause and resume, and recovery have only been tested as queue logic, not as physical builds in a world.
+- **Sentinel integration.** Not implemented. Built-in combat is used.
+- **Skins.** The black skin and NPC skin persistence have not been checked in a running server.
+- **Compatibility beyond the pinned versions.** Not tested on any other Paper, Citizens, or WorldEdit version.
+- **Research sources listed in the spec** (community wiki, forum threads, videos) have not been reviewed. The sandbox could not reach them.
+
+## 6. Known limitations and next steps
+
+1. Find a Citizens build that enables on an unversioned Paper 1.21.x server (or a Paper build the chosen Citizens snapshot supports), then make the smoke job blocking.
+2. Run the plugin in a disposable world with Citizens and WorldEdit to test NPC spawning, combat, totem activation, and construction.
+3. Decide whether to integrate Sentinel or keep the built-in combat as the only mode.
+4. Review the autosave and restore paths against a live server.
