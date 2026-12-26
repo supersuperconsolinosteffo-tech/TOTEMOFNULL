@@ -81,7 +81,6 @@ jobs:
           cp server-deps/paper.jar server/paper.jar
           cp server-deps/Citizens.jar server/plugins/Citizens.jar
           cp server-deps/Sentinel.jar server/plugins/Sentinel.jar
-          cp server-deps/WorldEdit.jar server/plugins/WorldEdit.jar
           cp smoke-artifacts/TotemOfNull.jar server/plugins/TotemOfNull.jar
           ls -la server/plugins
 

@@ -13,7 +13,7 @@
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <!-- Runtime stack (see docs/COMPATIBILITY.md): Paper 1.21.11 (R7 NMS bridge in Citizens 2.0.42), WorldEdit 7.3.19, Java 21. -->
+        <!-- Runtime stack: Paper 1.21.11, Citizens 2.0.42 (v1_21_R7 bridge), Sentinel 2.9.4, WorldEdit 7.3.19 API (compile-time only), Java 21. -->
         <maven.compiler.release>21</maven.compiler.release>
         <paper.api.version>1.21.11-R0.1-SNAPSHOT</paper.api.version>
         <citizens.version>2.0.42-SNAPSHOT</citizens.version>

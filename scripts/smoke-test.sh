@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts a headless Paper server with Citizens, Sentinel, WorldEdit and TotemOfNull and verifies from the log that
+# Starts a headless Paper server with Citizens, Sentinel and TotemOfNull (WorldEdit is a soft dependency and not installed) and verifies from the log that
 # every plugin enabled, that nothing disabled TotemOfNull, and that the server shut down cleanly.
 # Usage: scripts/smoke-test.sh <server-dir>   (expects paper.jar and plugins/ inside it)
 set -u
@@ -36,7 +36,7 @@ fail() { echo "::error title=smoke::$1"; FAILED=1; }
 ok()   { echo "::notice title=smoke::$1"; }
 
 [ "$STARTED" = 1 ] && ok "Server finished startup" || fail "Server did not finish startup"
-for p in Citizens Sentinel WorldEdit TotemOfNull; do
+for p in Citizens Sentinel TotemOfNull; do
   if grep -qE "\[$p\] Enabling $p|Enabling $p v" server.log; then ok "$p enabling"; else fail "$p was not enabled"; fi
 done
 grep -q 'TotemOfNull enabled' server.log && ok "TotemOfNull reported enabled" || fail "TotemOfNull did not report enabled"

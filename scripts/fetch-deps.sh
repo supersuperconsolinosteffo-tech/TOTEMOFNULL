@@ -31,11 +31,8 @@ fetch "https://ci.citizensnpcs.co/job/Citizens2/4200/artifact/dist/target/Citize
 # Sentinel 2.9.4 developmental build 534 (Jenkins).
 fetch "https://ci.citizensnpcs.co/job/Sentinel/534/artifact/target/Sentinel-2.9.4-SNAPSHOT-b534.jar" "$DEPS_DIR/Sentinel.jar"
 
-# WorldEdit 7.3.19 Bukkit plugin (EngineHub Maven repository). 7.4.x is Java 25 bytecode and is not used.
-WE_BASE="https://maven.enginehub.org/repo/com/sk89q/worldedit/worldedit-bukkit/7.3.19"
-# The -dist jar bundles WorldEdit core; the plain artifact is a library and does not run as a plugin on its own.
-fetch "$WE_BASE/worldedit-bukkit-7.3.19-dist.jar" "$DEPS_DIR/WorldEdit.jar" \
-  || fetch "$WE_BASE/worldedit-bukkit-7.3.19.jar" "$DEPS_DIR/WorldEdit.jar"
+# WorldEdit is a soft dependency. No runnable WorldEdit build for Paper 1.21.11 with Java 21 bytecode was found,
+# so the live smoke test does not install it. WorldEdit runtime behaviour is unverified.
 
 # Compile-time only: Sentinel API jar into the local Maven repository.
 if command -v mvn >/dev/null 2>&1; then
