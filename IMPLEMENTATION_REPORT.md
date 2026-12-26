@@ -1,13 +1,13 @@
 # TotemOfNull — Implementation Report
 
-Status as of commit 5718d05 (branch `arena/a2bb87de-totemofnull`).
+Status as of the commit that adds this line (see git log) (branch `arena/a2bb87de-totemofnull`).
 
 ## 1. Dependency pins
 
 | Component | Pin | Reason |
 |---|---|---|
 | Java | 21 (release 21) | Required by the spec. Java 25 is not used: WorldEdit 7.4.x and Citizens 2.0.45 ship Java 25 bytecode. |
-| Paper | 1.21.11-R0.1-SNAPSHOT (provided) | Latest stable Paper build available through Fill v3 (build 133) at the time of work. |
+| Paper | 1.21.11-R0.1-SNAPSHOT (provided), server build 133 pinned in `scripts/fetch-deps.sh` | Fill v3 build 133. The unpinned "latest" build moved and broke Citizens/Sentinel enable, so the build is pinned. |
 | Citizens | 2.0.42-SNAPSHOT, official dist build 4200 | Only the official Jenkins dist jar contains the NMS bridges (`v1_21_R7` for 1.21.11). Maven snapshot jars have no bridges and fail at runtime. |
 | Sentinel | 2.9.4-SNAPSHOT, build 534 | Installed into the local Maven repo for compilation. |
 | WorldEdit | `worldedit-core` 7.3.19 (provided, compile-time API only) | Bytecode is Java 21. 7.4.x is Java 25 and does not compile here. |
@@ -27,7 +27,7 @@ Status as of commit 5718d05 (branch `arena/a2bb87de-totemofnull`).
 
 ## 3. Compiled
 
-- `mvn -B clean verify` on JDK 21 succeeds in CI (run 52021142135 and earlier runs), producing `target/TotemOfNull.jar`.
+- `mvn -B clean verify` on JDK 21 succeeds in CI (runs 52021530380 and 52021142135), producing `target/TotemOfNull.jar`.
 
 ## 4. Tested
 
@@ -36,7 +36,7 @@ Status as of commit 5718d05 (branch `arena/a2bb87de-totemofnull`).
 
 ## 5. Live runtime (CI smoke test)
 
-- Run 52021142135: headless Paper 1.21.11 started with Citizens 2.0.42, Sentinel 2.9.4 and TotemOfNull. Citizens, Sentinel and TotemOfNull each logged "Enabling", the server reached "Done", no enable or dependency errors appeared, and TotemOfNull shut down cleanly.
+- Run 52021530380 (Paper build 133 pinned): headless Paper 1.21.11 started with Citizens 2.0.42, Sentinel 2.9.4 and TotemOfNull. Citizens, Sentinel and TotemOfNull each logged "Enabling", the server reached "Done", no enable or dependency errors appeared, and TotemOfNull shut down cleanly.
 - The smoke test does not spawn NPCs, trigger Void Link, run combat, or build a schematic. Those paths are unverified in a live server.
 
 ## 6. Unverified
