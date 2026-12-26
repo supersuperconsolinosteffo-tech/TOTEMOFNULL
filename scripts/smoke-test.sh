@@ -46,4 +46,10 @@ if grep -q 'TotemOfNull disabled' server.log; then
 else
   echo "FAIL: TotemOfNull did not shut down cleanly." >&2; FAILED=1
 fi
+if [ "$FAILED" -ne 0 ]; then
+  # Publish the diagnostic lines as annotations so the failure is readable without the artifact.
+  grep -E 'ERROR|WARN|TotemOfNull|Citizens|Exception|Caused by|Done \(|Missing|depend' server.log | tail -60 \
+    | while IFS= read -r line; do echo "::notice title=server-log::${line}"; done
+  tail -40 server.log | while IFS= read -r line; do echo "::notice title=server-tail::${line}"; done
+fi
 exit $FAILED
