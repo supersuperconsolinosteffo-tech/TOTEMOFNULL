@@ -1,6 +1,8 @@
 name: Diagnose Citizens artifacts
 on:
-  workflow_dispatch:
+  push:
+    branches: [arena/a2bb87de-totemofnull]
+    paths: ['.github/workflows/diag-citizens.yml']
 jobs:
   diag:
     runs-on: ubuntu-latest
