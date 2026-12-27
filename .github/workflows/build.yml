@@ -131,6 +131,7 @@ jobs:
           path: |
             functional-results.txt
             ft-phase*.txt
+            ft-log-phase*.txt
             server-functional/server-phase*.log
             server-functional/plugins/TotemOfNull/data/
             server-functional/plugins/TotemOfNullFunctionalTest/

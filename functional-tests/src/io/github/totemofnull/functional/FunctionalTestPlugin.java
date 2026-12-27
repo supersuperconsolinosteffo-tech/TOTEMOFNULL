@@ -174,19 +174,23 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         Arrow arrow = base.getWorld().spawn(base.clone().add(0, 1.5, 3), Arrow.class);
         arrow.setShooter(attacker);
         arrow.setVelocity(new Vector(0, 0, -0.1));
+        String shooter = arrow.getShooter() == null ? "null" : arrow.getShooter().getClass().getSimpleName()
+                + " resolvesToBot=" + host.armies().botOfEntity((Entity) arrow.getShooter()).isPresent();
         double beforeArrow = victim.getHealth();
         victim.damage(4.0, arrow);
         check("friendly-fire.projectile.blocked", victim.getHealth() == beforeArrow,
-                "health " + beforeArrow + " -> " + victim.getHealth());
+                "health " + beforeArrow + " -> " + victim.getHealth() + "; shooter=" + shooter);
         arrow.remove();
 
-        // Control: a hostile mob must still damage a NULL unit, proving the checks above are not vacuous.
+        // Control: a hostile mob must still damage a NULL unit. Uses a unit that took no hit above,
+        // because a successful hit starts invulnerability frames.
+        LivingEntity control = (LivingEntity) registry.getById(bots.get(2).npcId()).getEntity();
         Zombie zombie = base.getWorld().spawn(base.clone().add(0, 0, 4), Zombie.class);
         zombie.setAI(false);
-        double beforeZombie = victim.getHealth();
-        victim.damage(4.0, zombie);
-        check("friendly-fire.control.hostile-damages-unit", victim.getHealth() < beforeZombie,
-                "health " + beforeZombie + " -> " + victim.getHealth());
+        double beforeZombie = control.getHealth();
+        control.damage(4.0, zombie);
+        check("friendly-fire.control.hostile-damages-unit", control.getHealth() < beforeZombie,
+                "health " + beforeZombie + " -> " + control.getHealth());
         zombie.remove();
     }
 
@@ -218,6 +222,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         check("restart.army.restored", armies.armyOfLeader(LEADER).isPresent(), "leader army present after restart");
         Army army = armies.armyOfLeader(LEADER).orElse(null);
         if (army == null) {
+            check("void-link.skipped", false, "no army to link");
             return;
         }
         check("restart.bot-count", army.size() == stored.size() - 1,
@@ -241,9 +246,11 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         }
 
         // Void Link: every unit of the army is removed from Citizens and from the registry.
-        List<Integer> npcIds = army.bots().stream().map(Bot::npcId).collect(Collectors.toList());
+        List<Integer> npcIds = stored.stream().filter(r -> !r[0].equals("army"))
+                .map(r -> Integer.parseInt(r[0])).collect(Collectors.toList());
         int removed = host.voidLink().trigger(army, "functional test");
-        check("void-link.removed-all", removed == npcIds.size(), "removed " + removed + " of " + npcIds.size());
+        check("void-link.removed-all", !npcIds.isEmpty() && removed == npcIds.size(),
+                "removed " + removed + " of " + npcIds.size() + " persisted units");
         boolean allGone = npcIds.stream().allMatch(id -> registry.getById(id) == null);
         check("void-link.citizens-npcs-destroyed", allGone, "no Citizens NPC left for army units");
         check("void-link.army-removed", armies.armyOfLeader(LEADER).isEmpty(), "army removed from registry");

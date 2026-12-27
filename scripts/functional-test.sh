@@ -70,6 +70,10 @@ run_phase() {
     fail "phase $n: harness did not report completion"
   fi
   grep -o 'FT|.*' "$SERVER/server-phase$n.log" > "$ROOT/ft-phase$n.txt" || true
+  # Surface the Citizens and TotemOfNull lifecycle lines (restore, stale records, errors) for diagnosis.
+  grep -E '\[(TotemOfNull|TotemOfNullFunctionalTest)\]|\[Citizens\]|ERROR|WARN\]: .*(Stale|Citizens|Restored|restore)|Exception|Caused by' \
+    "$SERVER/server-phase$n.log" | grep -v 'No key layers' | head -80 > "$ROOT/ft-log-phase$n.txt" || true
+  python3 scripts/ci/annotate-log.py "$ROOT/ft-log-phase$n.txt" "server-phase$n" 80 || true
 }
 
 : > "$RESULTS"
