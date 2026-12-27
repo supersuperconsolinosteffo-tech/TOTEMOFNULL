@@ -1383,8 +1383,13 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     }
 
     private String describeLeader() {
-        Location l = leaderNow();
-        return l == null ? "offline" : fmt(l.getX()) + "," + fmt(l.getY()) + "," + fmt(l.getZ());
+        Player p = livePlayer();
+        if (p == null) {
+            return "offline";
+        }
+        Location l = p.getLocation();
+        return fmt(l.getX()) + "," + fmt(l.getY()) + "," + fmt(l.getZ()) + " health=" + fmt(p.getHealth())
+                + " dead=" + p.isDead() + " entity=" + p.getEntityId();
     }
 
     private Location leaderNow() {
@@ -1667,7 +1672,11 @@ public final class FunctionalTestPlugin extends JavaPlugin {
 
         // E. GUARD: real area control, defence inside the area, no pursuit outside it.
         s.add(say("guard", "/null guard"));
-        s.add(verify(() -> memo.put("g", leaderNow().clone())));
+        s.add(verify(() -> {
+            Player p = livePlayer();
+            check("behaviour.guard.leader-alive-at-start", p != null && !p.isDead(), "leader=" + describeLeader());
+            memo.put("g", leaderNow().clone());
+        }));
         s.add(pause(60));
         s.add(walk("west", 90, 3000));
         s.add(pause(140));

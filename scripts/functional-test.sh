@@ -109,6 +109,9 @@ run_phase() {
   if [ "$n" = "6" ]; then
     # Fresh directory for the behaviour run; phase 7 reuses it so the restart restores what phase 6 saved.
     prepare_server "$SERVER_BEHAVIOUR"
+    # Natural hostile spawns would attack the unarmoured leader during the long run and kill him (the client then
+    # respawns at world spawn). Zombies created by the harness are not affected by this setting.
+    printf 'spawn-monsters=false\n' >> "$SERVER_BEHAVIOUR/server.properties"
     timeout="$LIVE_TIMEOUT"
   fi
   if [ "$n" = "7" ]; then
