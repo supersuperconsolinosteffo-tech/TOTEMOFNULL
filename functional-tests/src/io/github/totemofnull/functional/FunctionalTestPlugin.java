@@ -74,15 +74,6 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 lastDamageEvent = "damager=" + event.getDamager().getType() + " cause=" + event.getCause()
                         + " cancelled=" + event.isCancelled() + " victim=" + event.getEntity().getType();
             }
-
-            @org.bukkit.event.EventHandler(priority = org.bukkit.event.EventPriority.MONITOR)
-            public void onRemove(org.bukkit.event.entity.EntityRemoveEvent event) {
-                if (event.getEntity() instanceof org.bukkit.entity.Player && event.getEntity().getName() != null
-                        && event.getEntity().hasMetadata("NPC")) {
-                    getLogger().info("FT-DIAG NPC entity removed: " + event.getEntity().getName()
-                            + " cause=" + event.getCause().name());
-                }
-            }
         }, this);
         Plugin plugin = getServer().getPluginManager().getPlugin("TotemOfNull");
         if (!(plugin instanceof TotemOfNullPlugin tn)) {
@@ -239,33 +230,6 @@ public final class FunctionalTestPlugin extends JavaPlugin {
 
     // ---------------------------------------------------------------- phase 2
 
-    /** Samples the restored units every 10 ticks for diagnosis of unexplained despawns. */
-    private void sampleUnits(List<Integer> ids, int remaining) {
-        NPCRegistry registry = CitizensAPI.getNPCRegistry();
-        StringBuilder line = new StringBuilder("FT-DIAG tick=" + Bukkit.getCurrentTick());
-        for (int id : ids) {
-            NPC npc = registry.getById(id);
-            if (npc == null) {
-                line.append(" [").append(id).append(" missing]");
-                continue;
-            }
-            Entity e = npc.getEntity();
-            String chunk = "?";
-            if (npc.getStoredLocation() != null) {
-                Location l = npc.getStoredLocation();
-                chunk = l.getWorld() == null ? "noworld" : String.valueOf(l.getWorld().isChunkLoaded(
-                        l.getBlockX() >> 4, l.getBlockZ() >> 4));
-            }
-            line.append(" [").append(id).append(" spawned=").append(npc.isSpawned())
-                    .append(" entity=").append(e == null ? "null" : e.isValid())
-                    .append(" chunkLoaded=").append(chunk).append("]");
-        }
-        getLogger().info(line.toString());
-        if (remaining > 0) {
-            Bukkit.getScheduler().runTaskLater(this, () -> sampleUnits(ids, remaining - 1), 10L);
-        }
-    }
-
     private void phaseRestoredAndVoidLink() throws IOException {
         ArmyManager armies = host.armies();
         List<String[]> stored = readState();
@@ -278,13 +242,6 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         check("restart.bot-count", army.size() == stored.size() - 1,
                 "expected " + (stored.size() - 1) + " found " + army.size());
         NPCRegistry registry = CitizensAPI.getNPCRegistry();
-        List<Integer> sampled = new ArrayList<>();
-        for (String[] row : stored) {
-            if (!row[0].equals("army")) {
-                sampled.add(Integer.parseInt(row[0]));
-            }
-        }
-        sampleUnits(sampled, 6);
         for (String[] row : stored) {
             if (row[0].equals("army")) {
                 continue;
@@ -382,7 +339,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                         .anyMatch(e -> e.getKey().getKey().equals("thorns"));
             }
         }
-        check("equipment.no-thorns." + rankName, !thorns, "Thorns on armor");
+        check("equipment.no-thorns." + rankName, !thorns, thorns ? "Thorns found on armor" : "no Thorns on any armor piece");
     }
 
     private void check(String name, boolean ok, String detail) {
