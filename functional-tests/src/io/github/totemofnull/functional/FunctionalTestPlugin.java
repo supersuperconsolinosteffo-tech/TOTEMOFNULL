@@ -220,7 +220,6 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 "unconfigured skin reports false and keeps the NPC");
         notTested("skin.black.applied", "requires skins.texture and skins.signature; no valid signed texture is available offline");
         notTested("combat.leader.attacked.assist", "needs a connected Player leader; no player client in this harness");
-        notTested("command.null.*", "commands require a Player sender; no player client in this harness");
         notTested("totem.vanilla-activation.and-slot-movement", "needs EntityResurrectEvent from a real player");
         notTested("construction.physical.placement", "needs WorldEdit runtime; not installed (see report)");
         notTested("sentinel.integration", "Sentinel is not integrated by the plugin (see report)");

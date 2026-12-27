@@ -17,6 +17,4 @@ unit-test-summary.txt
 unit-summary-line.txt
 functional-line.txt
 functional-check.txt
-unit-summary-line.txt
 build.log
-target/

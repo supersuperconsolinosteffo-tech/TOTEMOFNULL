@@ -37,7 +37,7 @@ The script fails on any FAIL, a missing phase completion, or a mismatch between 
 
 Phases:
 
-1. Army A (3 units) and army B (2 units) with inter-army hostility on; isolation checks; a chunk-ticket movement check; army B deleted.
+1. Army A (3 units) and army B (2 units) with inter-army hostility on; isolation checks; a chunk-ticket movement check; army B deleted; `/null` command checks (permissions, usage, requires-army, requires-player, `give` duplicate guard, tab completion) run through the registered PluginCommand.
 2. Restart; restored units checked; Void Link of army A.
 3. Restart; the Void Link is persisted.
 4. `combat.inter-army-hostility` set to `false` in the server config; two fresh armies; isolation checks with hostility off.
@@ -63,7 +63,9 @@ These need a player client on a disposable world and are not verified by the har
 
 ## Commands and permissions
 
-`/null` with subcommands `spawn`, `follow`, `guard`, `passive`, `regroup`, `build`, `killall`, `promote`, `give`. Permission nodes are under `totemofnull.*` in `plugin.yml`. The command code exists, but player-facing command behavior is `IMPLEMENTED BUT NOT LIVE-VERIFIED`.
+`/null` with subcommands `spawn`, `follow`, `guard`, `passive`, `regroup`, `build`, `killall`, `promote`, `give`, `voidlink`. Permission nodes are under `totemofnull.*` in `plugin.yml`. Tab completion only offers subcommands the sender may use.
+
+Status: permission denial, usage, requires-army and requires-player errors, the `give` duplicate guard and permission-filtered tab completion are `IMPLEMENTED AND VERIFIED` (live harness, non-player senders). Successful commands from a connected Player, and the FOLLOW/GUARD/PASSIVE/REGROUP behaviour itself, are `NOT_TESTED` live. See the report.
 
 ## Configuration
 
