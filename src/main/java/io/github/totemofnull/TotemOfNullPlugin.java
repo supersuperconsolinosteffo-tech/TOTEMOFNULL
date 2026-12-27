@@ -58,6 +58,8 @@ public final class TotemOfNullPlugin extends JavaPlugin {
     private BuildManager builds;
     private CombatManager combat;
     private SchematicLoader schematics;
+    private static final int RESTORE_ATTEMPTS = 40;
+    private static final long RESTORE_RETRY_TICKS = 10L;
     private final List<BukkitTask> tasks = new ArrayList<>();
     private boolean restored;
     private VoidLinkManager voidLink;
@@ -118,9 +120,9 @@ public final class TotemOfNullPlugin extends JavaPlugin {
             tasks.add(Bukkit.getScheduler().runTaskTimer(this, this::autosave, period, period));
         }
 
-        // Citizens loads before this plugin (hard dependency), but its registry is only populated after
-        // the server's first tick, so restoration is deferred by one tick.
-        Bukkit.getScheduler().runTask(this, this::restoreState);
+        // Citizens loads its saved NPCs after this plugin enables, so restoration waits until every persisted
+        // NPC exists in the Citizens registry (bounded retries). Restoring earlier would drop the units.
+        Bukkit.getScheduler().runTaskLater(this, () -> restoreState(0), 1L);
         getLogger().info("TotemOfNull enabled. Dependencies verified; configuration errors: " + settings.errors().size() + ".");
     }
 
@@ -160,6 +162,10 @@ public final class TotemOfNullPlugin extends JavaPlugin {
 
     /** Captures live state on the main thread, then writes the immutable snapshot asynchronously. */
     private void autosave() {
+        // Never write before restoration has finished: an empty in-memory state would overwrite the persisted armies.
+        if (!restored) {
+            return;
+        }
         Bukkit.getScheduler().runTask(this, () -> {
             DataManager.Snapshot snapshot = DataManager.capture(armies, builds.sessions());
             Bukkit.getScheduler().runTaskAsynchronously(this, () -> writeSnapshot(snapshot));
@@ -174,11 +180,14 @@ public final class TotemOfNullPlugin extends JavaPlugin {
         }
     }
 
-    /** Rebuilds armies, bots and construction sessions from persisted data. Stale references are removed. */
-    private void restoreState() {
+    /**
+     * Rebuilds armies, bots and construction sessions from persisted data. Retries (bounded) until every persisted
+     * NPC is present in Citizens. After the last attempt, NPCs that are still missing are treated as stale.
+     */
+    private void restoreState(int attempt) {
         NPCRegistry npcs = CitizensAPI.getNPCRegistry();
         if (npcs == null) {
-            getLogger().severe("Citizens registry is unavailable; persisted armies were not restored.");
+            retryRestore(attempt, "Citizens registry is unavailable");
             return;
         }
         DataManager.Snapshot snapshot;
@@ -189,6 +198,54 @@ public final class TotemOfNullPlugin extends JavaPlugin {
             restored = false;
             return;
         }
+        if (!allNpcsPresent(snapshot, npcs)) {
+            retryRestore(attempt, "persisted NPCs not yet loaded by Citizens");
+            return;
+        }
+        applySnapshot(snapshot, npcs);
+    }
+
+    private void retryRestore(int attempt, String reason) {
+        if (attempt < RESTORE_ATTEMPTS) {
+            Bukkit.getScheduler().runTaskLater(this, () -> restoreState(attempt + 1), RESTORE_RETRY_TICKS);
+            return;
+        }
+        getLogger().severe("Restore gave up after " + attempt + " attempts: " + reason
+                + ". Missing units will be treated as stale.");
+        restoreFallback();
+    }
+
+    private static boolean allNpcsPresent(DataManager.Snapshot snapshot, NPCRegistry npcs) {
+        for (DataManager.ArmyRecord army : snapshot.armies()) {
+            for (DataManager.BotRecord bot : army.bots()) {
+                if (npcs.getById(bot.npcId()) == null) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Used after the last retry: restores whatever is present and drops only the records that are still missing. */
+    private void restoreFallback() {
+        NPCRegistry npcs = CitizensAPI.getNPCRegistry();
+        if (npcs == null) {
+            getLogger().severe("Citizens registry is unavailable; persisted armies were not restored.");
+            restored = false;
+            return;
+        }
+        DataManager.Snapshot snapshot;
+        try {
+            snapshot = dataManager.load();
+        } catch (IOException ex) {
+            getLogger().severe("Could not load persisted armies: " + ex.getMessage());
+            restored = false;
+            return;
+        }
+        applySnapshot(snapshot, npcs);
+    }
+
+    private void applySnapshot(DataManager.Snapshot snapshot, NPCRegistry npcs) {
         Map<UUID, DataManager.BuildRecord> buildsById = new HashMap<>();
         snapshot.builds().forEach(b -> buildsById.put(b.armyId(), b));
         for (DataManager.ArmyRecord record : snapshot.armies()) {
@@ -201,7 +258,13 @@ public final class TotemOfNullPlugin extends JavaPlugin {
                 continue;
             }
             for (DataManager.BotRecord botRecord : record.bots()) {
-                restoreBot(army, botRecord, npcs);
+                try {
+                    restoreBot(army, botRecord, npcs);
+                } catch (RuntimeException ex) {
+                    // One bad unit must not abort the restoration of the whole army.
+                    getLogger().log(java.util.logging.Level.SEVERE,
+                            "Failed to restore NULL unit " + botRecord.username() + "; skipped.", ex);
+                }
             }
             DataManager.BuildRecord build = buildsById.remove(record.id());
             if (build != null) {
