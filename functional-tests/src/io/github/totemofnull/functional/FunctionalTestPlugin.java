@@ -74,6 +74,15 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 lastDamageEvent = "damager=" + event.getDamager().getType() + " cause=" + event.getCause()
                         + " cancelled=" + event.isCancelled() + " victim=" + event.getEntity().getType();
             }
+
+            @org.bukkit.event.EventHandler(priority = org.bukkit.event.EventPriority.MONITOR)
+            public void onRemove(org.bukkit.event.entity.EntityRemoveEvent event) {
+                if (event.getEntity() instanceof org.bukkit.entity.Player && event.getEntity().getName() != null
+                        && event.getEntity().hasMetadata("NPC")) {
+                    getLogger().info("FT-DIAG NPC entity removed: " + event.getEntity().getName()
+                            + " cause=" + event.getCause().name());
+                }
+            }
         }, this);
         Plugin plugin = getServer().getPluginManager().getPlugin("TotemOfNull");
         if (!(plugin instanceof TotemOfNullPlugin tn)) {
@@ -187,7 +196,10 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         String shooter = arrow.getShooter() == null ? "null" : arrow.getShooter().getClass().getSimpleName()
                 + " resolvesToBot=" + host.armies().botOfEntity((Entity) arrow.getShooter()).isPresent();
         double beforeArrow = victim.getHealth();
-        victim.damage(4.0, arrow);
+        // Direct entity = arrow, causing entity = shooter: the same shape Paper uses for real arrow hits.
+        org.bukkit.damage.DamageSource arrowHit = org.bukkit.damage.DamageSource.builder(org.bukkit.damage.DamageType.ARROW)
+                .withDirectEntity(arrow).withCausingEntity(attacker).build();
+        victim.damage(4.0, arrowHit);
         check("friendly-fire.projectile.blocked", victim.getHealth() == beforeArrow,
                 "health " + beforeArrow + " -> " + victim.getHealth() + "; shooter=" + shooter
                         + "; event: " + lastDamageEvent);
