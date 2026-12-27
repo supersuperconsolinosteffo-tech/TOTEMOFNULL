@@ -26,12 +26,12 @@ public final class ChunkTicketLedger<K> {
      *     (ticket must be added), {@code released} is the previous chunk that just lost its last owner (ticket must
      *     be removed). Either may be null.
      */
-    public Transition acquire(UUID owner, K chunk) {
+    public Transition<K> acquire(UUID owner, K chunk) {
         Objects.requireNonNull(owner, "owner");
         Objects.requireNonNull(chunk, "chunk");
         K previous = chunkByOwner.get(owner);
         if (chunk.equals(previous)) {
-            return Transition.NONE;
+            return Transition.none();
         }
         K released = null;
         if (previous != null) {
@@ -41,7 +41,7 @@ public final class ChunkTicketLedger<K> {
         boolean first = owners.isEmpty();
         owners.add(owner);
         chunkByOwner.put(owner, chunk);
-        return new Transition(first ? chunk : null, released);
+        return new Transition<>(first ? chunk : null, released);
     }
 
     /**
@@ -49,12 +49,12 @@ public final class ChunkTicketLedger<K> {
      *
      * @return the chunk whose last owner was removed (ticket must be removed), or null
      */
-    public Transition release(UUID owner) {
+    public Transition<K> release(UUID owner) {
         K chunk = chunkByOwner.get(owner);
         if (chunk == null) {
-            return Transition.NONE;
+            return Transition.none();
         }
-        return new Transition(null, detach(owner, chunk));
+        return new Transition<>(null, detach(owner, chunk));
     }
 
     /** Releases every owner. Returns all chunks that were held, each of which must lose its ticket. */
@@ -97,7 +97,9 @@ public final class ChunkTicketLedger<K> {
     }
 
     /** Server work implied by a ledger change. A null field means no change for that direction. */
-    public record Transition(K acquired, K released) {
-        static final Transition NONE = new Transition(null, null);
+    public record Transition<K>(K acquired, K released) {
+        static <K> Transition<K> none() {
+            return new Transition<>(null, null);
+        }
     }
 }

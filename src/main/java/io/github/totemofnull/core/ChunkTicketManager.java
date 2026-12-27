@@ -35,7 +35,7 @@ public final class ChunkTicketManager {
         }
         World world = location.getWorld();
         ChunkKey key = new ChunkKey(world.getUID(), location.getBlockX() >> 4, location.getBlockZ() >> 4);
-        ChunkTicketLedger.Transition t = ledger.acquire(owner, key);
+        ChunkTicketLedger.Transition<ChunkKey> t = ledger.acquire(owner, key);
         if (t.released() != null) {
             releaseTicket(t.released());
         }
@@ -51,7 +51,7 @@ public final class ChunkTicketManager {
 
     /** Releases the owner's chunk (unit removed, died, army deleted, Void Link, or shutdown). Idempotent. */
     public void release(UUID owner) {
-        ChunkTicketLedger.Transition t = ledger.release(owner);
+        ChunkTicketLedger.Transition<ChunkKey> t = ledger.release(owner);
         if (t.released() != null) {
             releaseTicket(t.released());
         }
