@@ -392,7 +392,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
 
         // Real console sender: a spawn request from the console must have no effect on the world.
         int before = armies.registry().takenUsernames().size();
-        Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "null spawn 2");
+        run(Bukkit.getConsoleSender(), "null spawn 2");
         int after = armies.registry().takenUsernames().size();
         check("cmd.console.spawn-has-no-effect", before == after, "units before=" + before + " after=" + after);
 
@@ -443,9 +443,24 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     }
 
     private void expectMessage(String id, Recorder sender, String line, String expected) {
-        Bukkit.dispatchCommand(sender.sender(), line);
+        run(sender.sender(), line);
         String text = sender.text();
         check(id, text.contains(expected), "line '" + line + "' -> " + (text.isEmpty() ? "no message" : text));
+    }
+
+    /**
+     * Runs the registered /null PluginCommand directly. Bukkit.dispatchCommand would wrap a non-vanilla sender in a
+     * vanilla command listener and reject it, so the executor is invoked on the same PluginCommand that the server
+     * registered; permission checks and the TabCompleter are still the plugin's own code.
+     */
+    private boolean run(CommandSender sender, String line) {
+        org.bukkit.command.PluginCommand command = Bukkit.getPluginCommand("null");
+        if (command == null) {
+            return false;
+        }
+        List<String> parts = List.of(line.trim().split(" "));
+        String[] args = parts.subList(1, parts.size()).toArray(new String[0]);
+        return command.execute(sender, "null", args);
     }
 
     private List<String> completions(Recorder sender, String line) {
