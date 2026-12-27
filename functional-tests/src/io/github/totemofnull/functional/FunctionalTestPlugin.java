@@ -11,6 +11,13 @@ import io.github.totemofnull.npc.NullNameGenerator;
 import io.github.totemofnull.npc.NullRank;
 import io.github.totemofnull.npc.NullSkinManager;
 import io.github.totemofnull.npc.ArmorTrimSpec;
+import io.github.totemofnull.sentinel.SentinelBridge;
+import io.github.totemofnull.sentinel.SentinelCompatibility;
+import org.bukkit.event.HandlerList;
+import org.mcmonkey.sentinel.SentinelTrait;
+import org.mcmonkey.sentinel.events.SentinelAttackEvent;
+import org.mcmonkey.sentinel.events.SentinelChaseNewTargetEvent;
+import org.mcmonkey.sentinel.events.SentinelWantsToPathEvent;
 import io.github.totemofnull.totem.NullTotemFactory;
 import io.github.totemofnull.totem.TotemIdentity;
 import net.citizensnpcs.api.CitizensAPI;
@@ -185,7 +192,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         check("restore.start.empty", armies.armies().isEmpty(), "fresh data directory expected");
 
         Army army = armies.getOrCreateArmy(LEADER);
-        NullNPCFactory factory = new NullNPCFactory(armies.equipment(), new NullSkinManager(settings), getLogger());
+        NullNPCFactory factory = new NullNPCFactory(armies.equipment(), new NullSkinManager(settings), host.sentinel(), getLogger());
         NullNameGenerator names = new NullNameGenerator(new Random(7L), settings.apexLength);
         World world = Bukkit.getWorlds().get(0);
         Location base = world.getSpawnLocation().clone().add(0.5, 0, 0.5);
@@ -243,7 +250,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 "unconfigured skin reports false and keeps the NPC");
         notTested("skin.black.applied", "requires skins.texture and skins.signature; no valid signed texture is available offline");
         notTested("construction.physical.placement", "needs WorldEdit runtime; not installed (see report)");
-        notTested("sentinel.integration", "Sentinel is not integrated by the plugin (see report)");
+        checkSentinel(registry, bots.get(0), base);
     }
 
     private void phaseFriendlyFire(List<Bot> bots, Location base) {
@@ -689,7 +696,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     }
 
     private Bot makeUnit(ArmyManager armies, Army army, NullRank rank, Location spot) {
-        NullNPCFactory factory = new NullNPCFactory(armies.equipment(), new NullSkinManager(armies.settings()), getLogger());
+        NullNPCFactory factory = new NullNPCFactory(armies.equipment(), new NullSkinManager(armies.settings()), host.sentinel(), getLogger());
         NullNameGenerator names = new NullNameGenerator(new Random(System.nanoTime()), armies.settings().apexLength);
         String name = names.generateUnique(rank, armies.registry().takenUsernames());
         NPC npc = factory.create(name, rank, false, spot);
@@ -1260,6 +1267,80 @@ public final class FunctionalTestPlugin extends JavaPlugin {
 
     private static String abbreviate(String s) {
         return s.length() <= 300 ? s : s.substring(0, 300) + "...";
+    }
+
+    /**
+     * Sentinel must change what happens in the world, not just carry a trait. A hostile zombie hits a managed NULL
+     * unit with real Bukkit damage; the probe records each Sentinel decision for that NPC at MONITOR priority, so the
+     * recorded outcome is what Sentinel finally did after the veto. Missing decisions fail the check.
+     */
+    private void checkSentinel(NPCRegistry registry, Bot bot, Location base) {
+        SentinelBridge bridge = host.sentinel();
+        if (bridge.status() != SentinelCompatibility.Status.ACTIVE) {
+            notTested("sentinel.integration", "Sentinel status " + bridge.status() + ": " + bridge.detail());
+            return;
+        }
+        NPC npc = registry.getById(bot.npcId());
+        boolean configured = npc.hasTrait(SentinelTrait.class) && npc.getTrait(SentinelTrait.class).disableTeleporting;
+        check("sentinel.trait.configured", configured && bridge.isManaged(npc), "npcId=" + npc.getId());
+        if (npc.getEntity() == null) {
+            check("sentinel.live.npc-entity", false, "NPC " + npc.getId() + " has no entity");
+            return;
+        }
+        SentinelProbe probe = new SentinelProbe(npc.getId());
+        getServer().getPluginManager().registerEvents(probe, this);
+        Zombie zombie = base.getWorld().spawn(base.clone().add(0, 0, 3), Zombie.class);
+        try {
+            ((LivingEntity) npc.getEntity()).damage(1.0, zombie);
+        } finally {
+            HandlerList.unregisterAll(probe);
+            zombie.remove();
+        }
+        check("sentinel.live.decision-observed", probe.count() > 0, probe.summary());
+        check("sentinel.live.decision-vetoed", probe.count() > 0 && probe.allVetoed(), probe.summary());
+    }
+
+    /** Records, per Sentinel event for one NPC, whether Sentinel's decision survived the event (allowed) or not. */
+    private static final class SentinelProbe implements Listener {
+        private final int npcId;
+        private final List<String> decisions = new ArrayList<>();
+
+        SentinelProbe(int npcId) {
+            this.npcId = npcId;
+        }
+
+        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = false)
+        public void onAttack(SentinelAttackEvent event) {
+            record("attack", event.getNPC(), event.isCancelled());
+        }
+
+        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = false)
+        public void onPath(SentinelWantsToPathEvent event) {
+            record("path", event.getNPC(), event.isCancelled());
+        }
+
+        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = false)
+        public void onChase(SentinelChaseNewTargetEvent event) {
+            record("chase", event.getNPC(), event.isCancelled());
+        }
+
+        private void record(String kind, NPC npc, boolean cancelled) {
+            if (npc != null && npc.getId() == npcId) {
+                decisions.add(kind + (cancelled ? "=vetoed" : "=allowed"));
+            }
+        }
+
+        int count() {
+            return decisions.size();
+        }
+
+        boolean allVetoed() {
+            return decisions.stream().allMatch(d -> d.endsWith("=vetoed"));
+        }
+
+        String summary() {
+            return decisions.isEmpty() ? "no Sentinel decision for npc " + npcId : String.join(",", decisions);
+        }
     }
 
     private void check(String name, boolean ok, String detail) {

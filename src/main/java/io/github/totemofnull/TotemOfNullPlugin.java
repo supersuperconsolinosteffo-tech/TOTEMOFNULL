@@ -15,6 +15,7 @@ import io.github.totemofnull.core.ArmyManager;
 import io.github.totemofnull.core.Bot;
 import io.github.totemofnull.core.BotState;
 import io.github.totemofnull.core.ChunkTicketManager;
+import io.github.totemofnull.sentinel.SentinelBridge;
 import io.github.totemofnull.listeners.BotDamageListener;
 import io.github.totemofnull.listeners.BotDeathListener;
 import io.github.totemofnull.listeners.PlayerCombatListener;
@@ -56,6 +57,7 @@ public final class TotemOfNullPlugin extends JavaPlugin {
 
     private DataManager dataManager;
     private ArmyManager armies;
+    private SentinelBridge sentinel;
     private BuildManager builds;
     private CombatManager combat;
     private SchematicLoader schematics;
@@ -84,7 +86,9 @@ public final class TotemOfNullPlugin extends JavaPlugin {
             getLogger().warning("skins.texture and skins.signature are not set. NULL units will not receive the black skin.");
         }
         NullEquipmentManager equipment = new NullEquipmentManager(settings);
-        NullNPCFactory npcFactory = new NullNPCFactory(equipment, skins, getLogger());
+        sentinel = new SentinelBridge(this, getLogger());
+        sentinel.initialise();
+        NullNPCFactory npcFactory = new NullNPCFactory(equipment, skins, sentinel, getLogger());
         armies = new ArmyManager(settings, npcFactory, equipment, getLogger());
         builds = new BuildManager(this, settings, armies, equipment);
         combat = new CombatManager(this, settings, armies, builds);
@@ -95,6 +99,7 @@ public final class TotemOfNullPlugin extends JavaPlugin {
 
         tickets = new ChunkTicketManager(this, getLogger());
         armies.onBotRemoved(bot -> tickets.release(bot.id()));
+        armies.onBotRemoved(bot -> sentinel.detach(bot.npcId()));
         armies.onBotSpawned(bot -> {
             NPC npc = armies.npc(bot);
             if (npc != null) {
@@ -169,9 +174,6 @@ public final class TotemOfNullPlugin extends JavaPlugin {
         // WorldEdit/FAWE is a soft dependency: without it only /null build is refused, everything else runs.
         if (!isEnabledPlugin("WorldEdit") && !isEnabledPlugin("FastAsyncWorldEdit")) {
             getLogger().warning("WorldEdit or FastAsyncWorldEdit is not enabled; /null build is unavailable.");
-        }
-        if (!isEnabledPlugin("Sentinel")) {
-            getLogger().info("Sentinel is not installed. TotemOfNull uses its own built-in combat (documented fallback).");
         }
         return ok;
     }
@@ -330,6 +332,8 @@ public final class TotemOfNullPlugin extends JavaPlugin {
             npc.setName(record.username());
         }
         Bot bot = armies.registry().addBot(army, record.id(), record.npcId(), record.rank(), record.username(), record.state());
+        // Re-apply the Sentinel configuration after restart; the trait is persisted by Citizens but the veto set is not.
+        sentinel.attach(npc);
         bot.setLeaderProfile(record.leaderProfile());
         armies.equipment().apply(npc, record.rank(), record.leaderProfile());
     }
@@ -385,6 +389,10 @@ public final class TotemOfNullPlugin extends JavaPlugin {
     }
 
     /** Void Link service. Null until the plugin has enabled. */
+    public SentinelBridge sentinel() {
+        return sentinel;
+    }
+
     public VoidLinkManager voidLink() {
         return voidLink;
     }

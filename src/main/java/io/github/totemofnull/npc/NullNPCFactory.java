@@ -1,5 +1,6 @@
 package io.github.totemofnull.npc;
 
+import io.github.totemofnull.sentinel.SentinelBridge;
 import net.citizensnpcs.api.CitizensAPI;
 import net.citizensnpcs.api.npc.NPC;
 import net.citizensnpcs.api.npc.NPCRegistry;
@@ -17,10 +18,12 @@ public final class NullNPCFactory {
     private final NullEquipmentManager equipment;
     private final NullSkinManager skins;
     private final Logger log;
+    private final SentinelBridge sentinel;
 
-    public NullNPCFactory(NullEquipmentManager equipment, NullSkinManager skins, Logger log) {
+    public NullNPCFactory(NullEquipmentManager equipment, NullSkinManager skins, SentinelBridge sentinel, Logger log) {
         this.equipment = equipment;
         this.skins = skins;
+        this.sentinel = sentinel;
         this.log = log;
     }
 
@@ -33,6 +36,8 @@ public final class NullNPCFactory {
         NPC npc = registry.createNPC(EntityType.PLAYER, username);
         // Citizens protects NPCs from damage by default. NULL units must take damage to take part in combat.
         npc.setProtected(false);
+        // Sentinel is configured before the spawn so its trait is in place from the first tick (no-op when inactive).
+        sentinel.attach(npc);
         if (!skins.applyBlackSkin(npc)) {
             log.warning("NULL unit " + username + " has no configured black skin; it uses the default skin until skins.texture/skins.signature are set.");
         }
