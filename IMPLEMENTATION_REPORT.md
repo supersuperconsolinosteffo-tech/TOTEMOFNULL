@@ -1,59 +1,112 @@
 # TotemOfNull — Implementation Report
 
-Status as of the commit that adds this line (see git log) (branch `arena/a2bb87de-totemofnull`).
+Branch `arena/a2bb87de-totemofnull`. Starting commit `0df8121`. This report describes the state of the code at the commit that adds it. The CI run that verifies that commit is listed in section 5.
 
-## 1. Dependency pins
+Status labels: **VERIFIED** (executed on the pinned live server in CI, with assertions on world or registry state), **IMPLEMENTED, NOT LIVE-TESTED** (code exists, and unit tests or code review cover it, but no live run), **PARTIAL**, **NOT IMPLEMENTED**, **BLOCKED** (external limitation, evidence given).
 
-| Component | Pin | Reason |
+## 1. Pinned runtime
+
+| Component | Pin | Evidence |
 |---|---|---|
-| Java | 21 (release 21) | Required by the spec. Java 25 is not used: WorldEdit 7.4.x and Citizens 2.0.45 ship Java 25 bytecode. |
-| Paper | 1.21.11-R0.1-SNAPSHOT (provided), server build 133 pinned in `scripts/fetch-deps.sh` | Fill v3 build 133. The unpinned "latest" build moved and broke Citizens/Sentinel enable, so the build is pinned. |
-| Citizens | 2.0.42-SNAPSHOT, official dist build 4200 | Only the official Jenkins dist jar contains the NMS bridges (`v1_21_R7` for 1.21.11). Maven snapshot jars have no bridges and fail at runtime. |
-| Sentinel | 2.9.4-SNAPSHOT, build 534 | Installed into the local Maven repo for compilation. |
-| WorldEdit | `worldedit-core` 7.3.19 (provided, compile-time API only) | Bytecode is Java 21. 7.4.x is Java 25 and does not compile here. |
+| Java | 21 (`--release 21`) | Build and harness compile on JDK 21 in CI. |
+| Paper | 1.21.11, build 133 (Fill v3, pinned in `scripts/fetch-deps.sh`) | Server starts in CI. |
+| Citizens | 2.0.42-b4200, official Jenkins dist | Contains `v1_21_R7`. Maven snapshot jars have no NMS bridges and fail at runtime. |
+| Sentinel | 2.9.4, build 534 (Jenkins) | Loads and enables in CI. Compile-time API only (see section 4). |
+| WorldEdit | `worldedit-core` 7.3.19 (compile-time API only) | **BLOCKED** at runtime, see section 4. |
+| JUnit | 5.11.4 | |
 
-## 2. Implemented (source present)
+## 2. Functional validation (live server)
 
-- Totem of Null identity via PDC (`totem_identity`, `totem_version`, `army_uuid`, `owner_uuid`); vanilla and tag-less totems are rejected.
-- Void Link modes: `ACTIVATION_ONLY`, `TOTEM_DESTROYED`, `ADMIN_RECALL`.
-- NULL army model: one army per leader, one bot per UUID, one bot per Citizens NPC id; `ArmyRegistry`, `ArmyManager`.
-- Rank names via `NullNameGenerator` (Soldier, General, Commander, APEX formats) and rank transitions via `NullPromotionManager`, rolled back on failure.
-- Armor trim spec (`ArmorTrimSpec`, FLOW pattern) and enchantment policy (no Thorns, max enchant levels) in `NullEquipmentManager` and `EnchantmentPolicy`.
-- Combat rules: `TargetValidator`, `FriendlyFireProtection`, `ProjectileTracker`, `CombatManager` (damage 11.0, reach 2.8, 20-tick cooldown).
-- Construction: `SchematicLoader` / `SchematicParser` read a `.schem` through the WorldEdit clipboard API (no paste), `BuildPlan`, `BuildTaskQueue` with retries, `BuildSession` pause/resume (`COMBAT`, `MANUAL`), `BlockPlacementController`, `BuildManager`.
-- `/null` command with tab completion (`spawn|follow|guard|passive|regroup|build|killall|promote|give`).
-- Persistence in YAML (format version 1) with atomic temp-file-then-move writes; transient states saved as FOLLOW, GUARD or PASSIVE; live entities are never serialized.
-- `config.yml`, `plugin.yml`.
+The harness is a separate test-only plugin (`functional-tests/`, `TotemOfNullFunctionalTest`). It runs on the pinned server and drives TotemOfNull's real services. It has no player client. It runs in three server phases with the same data directory:
 
-## 3. Compiled
+1. **Create**: builds an army (SOLDIER, GENERAL, COMMANDER) through the real NPC factory and registry, then checks Citizens, ownership, names, equipment and friendly fire. It stops the server, which triggers the plugin's shutdown save.
+2. **Restart and Void Link**: checks that the army, units, NPC ids, ranks, names and chest trims are restored with no duplicates, and that the units are spawned. It then triggers the Void Link and checks removal.
+3. **Second restart**: checks that the Void Link result persisted and that no orphaned NPCs remain.
 
-- `mvn -B clean verify` on JDK 21 succeeds in CI (runs 52021530380 and 52021142135), producing `target/TotemOfNull.jar`.
+Each check logs `FT|phase|name|PASS|FAIL|NOT_TESTED|detail`. `scripts/functional-test.sh` exits non-zero on any FAIL or on a missing phase completion.
 
-## 4. Tested
+Latest result (run 52079137608, commit 184c5a9 is the harness fix that followed it; see section 5):
 
-- 52 JUnit 5 tests, all passing in CI: `TotemIdentityTest`, `BotStateTest`, `ArmyRegistryTest`, `ArmorAndEnchantmentTest`, `NullNameGeneratorTest`, `BuildTaskQueueTest`, `CombatRulesTest`, `SchematicSafetyAndQueueTest`, `DataManagerTest`.
-- Test coverage is unit-level and pure Java. It does not exercise Bukkit events, Citizens NPCs, or WorldEdit at runtime.
+**PASS = 46, FAIL = 0, NOT_TESTED = 7**
 
-## 5. Live runtime (CI smoke test)
+| Area | Result | Checks |
+|---|---|---|
+| Citizens NPC creation | VERIFIED | Units exist in the Citizens registry and spawn in the world. |
+| Ownership | VERIFIED | Units are registered to the owning army. |
+| Usernames | VERIFIED | SOLDIER, GENERAL and COMMANDER names match their rules. |
+| Equipment | VERIFIED | Real Citizens equipment: netherite armor; chest trims netherite (Soldier), redstone (General), quartz (Commander); trim pattern FLOW; no Thorns on any piece. |
+| Friendly fire | VERIFIED | Melee from a unit, and a projectile shot by a unit, deal no damage to another unit. A hostile zombie does damage, which proves the test is not vacuous. |
+| Totem identity | VERIFIED | The custom totem is identified by PDC. A vanilla Totem of Undying is rejected. A vanilla item with the matching display name but no PDC is rejected. |
+| Restart persistence | VERIFIED | After a real server stop and start: army restored, 3 units restored, same NPC ids, no duplicates, units spawned, trims intact. |
+| Void Link | VERIFIED | All units of the army are destroyed in Citizens and removed from the registry. A repeat activation removes nothing. The removal persists across another restart, with no orphaned NPCs. |
 
-- Run 52021530380 (Paper build 133 pinned): headless Paper 1.21.11 started with Citizens 2.0.42, Sentinel 2.9.4 and TotemOfNull. Citizens, Sentinel and TotemOfNull each logged "Enabling", the server reached "Done", no enable or dependency errors appeared, and TotemOfNull shut down cleanly.
-- The smoke test does not spawn NPCs, trigger Void Link, run combat, or build a schematic. Those paths are unverified in a live server.
+NOT_TESTED (exact reasons, all in the harness output):
 
-## 6. Unverified
+- `skin.black.applied`: needs a valid signed texture in config. None is available offline. The failure path (no skin configured) is verified; the NPC still spawns.
+- `combat.leader.attacked.assist`, `command.null.*`, and `totem.vanilla-activation.and-slot-movement`: need a connected Player (leader, sender, or real `EntityResurrectEvent`). No player client is available in CI.
+- `construction.physical.placement`: needs a WorldEdit runtime (BLOCKED, see section 4).
+- `sentinel.integration`: Sentinel is not integrated (see section 4).
+- `void-link.other-leader-isolated`: covered only by `ArmyRegistryTest`.
 
-- WorldEdit runtime. No runnable WorldEdit build for Paper 1.21.11 with Java 21 bytecode was found on Modrinth, the EngineHub Maven repo, or the EngineHub CI. WorldEdit is a soft dependency and is not installed in the smoke server, so `SchematicLoader` clipboard reads are unverified at runtime.
-- Citizens NPC spawning, skin application, equipment, and navigation.
-- Sentinel-driven combat. Sentinel is installed as a dependency only; combat is implemented in TotemOfNull's own code.
-- Void Link triggering on `EntityResurrectEvent` in a live world.
-- Friendly-fire and projectile ownership in live combat.
-- Construction through NPCs in a live world.
-- Persistence round-trip on a real server restart.
-- API calls not yet verified at runtime: `Particle.SQUID_INK`, `Bukkit.getTPS()`, and `item.getHealth()` on `org.bukkit.entity.Item` in `NullTotemListener.onItemDamage`.
+Manual verification steps for the NOT_TESTED items are in README.md ("Manual verification").
 
-## 7. Known limitations and next steps
+## 3. Feature status
 
-- Live behaviour above needs an in-game test in a disposable world.
-- Dead or unused code remains: `DataManager.armyIds` and `countByRank`, `CombatManager.isTarget`, `NullCommandTabCompleter.promotionTargets`, and restore helpers in `TotemOfNullPlugin`.
-- `DataManager` maps non-GUARD/PASSIVE transient states to FOLLOW, so build progress resumes only through `BuildRecord`.
-- Deprecation warnings at compile time: `BlockVector3.getX/Y/Z`, `TrimPattern.getKey`.
-- GitHub Actions warnings: `actions/checkout@v4`, `setup-java`, and `upload-artifact@v4` use Node 20.
+| Feature | Status | Notes |
+|---|---|---|
+| Plugin enable and clean shutdown | VERIFIED | Smoke job (`scripts/smoke-test.sh`) and harness. |
+| Citizens NPC creation and removal | VERIFIED | Creation, equipment and Void Link removal are tested. Death removal: IMPLEMENTED, NOT LIVE-TESTED. |
+| Restart recovery of armies and units | VERIFIED | Covered by the 3-phase harness. Restore waits (bounded, 40 × 10 ticks) until Citizens has loaded the persisted NPCs. Autosave is blocked until restore completes. |
+| Unit chunk loading after restart | VERIFIED | Units' chunks are force-loaded with a plugin ticket, because without a nearby player Paper leaves them unloaded and Citizens cannot spawn the unit. The ticket is held until the next restart (no release on army removal; known limitation). |
+| Void Link (`ADMIN_RECALL` ignores activation, `TOTEM_DESTROYED` on death, `ACTIVATION_ONLY` on `EntityResurrectEvent`) | Void Link removal VERIFIED; activation paths IMPLEMENTED, NOT LIVE-TESTED | The removal is called directly by the harness. The activation paths need a real player. |
+| Friendly fire (melee, projectile, explosion) | Melee and projectile VERIFIED; explosion IMPLEMENTED, NOT LIVE-TESTED | Projectiles are resolved to their shooter. Blocking applies to any NULL-side source against a NULL-side victim, including units of different armies. |
+| Combat assist and defense | IMPLEMENTED, NOT LIVE-TESTED | Needs a connected leader. |
+| Follow / guard / passive / regroup | IMPLEMENTED, NOT LIVE-TESTED | Movement uses Citizens navigation with teleport fallback beyond 40 blocks. |
+| `/null` commands and tab completion | IMPLEMENTED, NOT LIVE-TESTED | Commands need a Player sender. |
+| Promotion | IMPLEMENTED, NOT LIVE-TESTED | Name and equipment are computed before any state change, with rollback. |
+| Rank-specific weapons, shields, crossbows | NOT IMPLEMENTED | Every rank currently gets a Netherite sword and a shield. |
+| Skins | BLOCKED | No texture and signature configured. Without them no skin is applied and the NPC still spawns. |
+| Sentinel integration | NOT IMPLEMENTED | Sentinel loads beside the plugin, but the plugin does not call its API. Combat is entirely in TotemOfNull's `CombatManager`. The earlier claim of an integration was wrong. |
+| Schematic loading, physical construction, recovery | BLOCKED (runtime); code IMPLEMENTED, NOT LIVE-TESTED | See section 4. |
+| Persistence of construction progress | IMPLEMENTED, NOT LIVE-TESTED | `BuildRecord` is saved; restore is not exercised live. |
+
+## 4. External limits
+
+**WorldEdit runtime: BLOCKED.** The `worldedit-core` 7.3.19 compile-time API is used by `SchematicParser`. No installable WorldEdit build was found for Paper 1.21.11 that runs on Java 21:
+
+- EngineHub Maven publishes `worldedit-bukkit-7.3.19.jar` (a library, which fails with `NoClassDefFoundError: com/sk89q/worldedit/extension/platform/Platform` when loaded as a plugin) and no `-dist` jar.
+- Modrinth's WorldEdit 7.4.x builds target Paper 26.x, and their bytecode is Java 25 (class-file version 69). The Java 21 toolchain rejects them.
+- No 1.21.11 build with Java 21 bytecode was found.
+
+WorldEdit is therefore a soft dependency and is not installed in the test servers. Construction code is NOT live-tested. The construction path (`BuildManager`, `BuildTaskQueue`, `BlockPlacementController`) places blocks on the main thread with bounded work, but has not been run in a world.
+
+**Sentinel: NOT IMPLEMENTED.** The plugin does not use Sentinel's API. Implementing it means studying Sentinel's API from the pinned 2.9.4 jar and writing a real integration with tests; that work is not done.
+
+## 5. Automated results and CI
+
+- Unit tests: 52 JUnit 5 tests, all passing (`mvn -B clean verify`).
+- Smoke test: Paper 1.21.11 starts with Citizens, Sentinel and TotemOfNull; each enables; clean shutdown.
+- Functional harness: PASS=46 FAIL=0 NOT_TESTED=7 (run 52079137608).
+
+CI jobs (`.github/workflows/build.yml`): `build`, `smoke` and `functional` (needs `build`). Each uploads its logs and results as artifacts.
+
+Commit and run for this report: see the final report message.
+
+## 6. Bugs found and fixed in this phase
+
+- Restore lost all units when Citizens had not yet loaded the NPCs. The next save then wrote an empty army. Restore now waits for the NPCs (bounded retries), and autosave is blocked until restore completes.
+- Restored units were not spawned. Citizens reported `isSpawned()` true for an NPC whose entity was stale in an unloaded chunk. Spawning is now decided by entity validity, after loading and holding the chunk.
+- `ArmyManager.spawn` left orphaned NPCs when a later unit failed. It now rolls back.
+- Citizens NPCs were damage-protected, so combat could not affect units. `NullNPCFactory` now disables NPC protection.
+- A restore failure for one unit aborted the rest of the army. Each unit is now isolated.
+- Dead code removed: `CombatManager.isTarget`, `NullCommandTabCompleter.promotionTargets`.
+- Harness bugs found by review and fixed: a Void Link check that compared the army with itself (vacuous pass); a control check that reused a victim with invulnerability frames; a projectile test that bypassed the damage path it was meant to test.
+
+## 7. Remaining work (priority order)
+
+1. Sentinel integration with tests (section 3).
+2. A player-driven test path (for example a protocol client) for commands, combat assist, leader-attacked defense, follow/guard/passive, regroup, promotion via command, and the totem activation event.
+3. WorldEdit runtime, or a verified Java 21 build, to enable live construction tests.
+4. Rank-specific weapons (crossbow, shield policy) as specified.
+5. Release of plugin chunk tickets when an army is removed.
+6. Citizens NPC death removal and `/null killall` verified live.
