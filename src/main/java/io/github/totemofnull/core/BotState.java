@@ -42,7 +42,8 @@ public enum BotState {
                     || target == BUILD || target == REGROUP;
             case GUARD -> target == COMBAT || target == FOLLOW || target == PASSIVE
                     || target == REGROUP || target == BUILD;
-            case PASSIVE -> target == FOLLOW || target == GUARD || target == REGROUP || target == BUILD;
+            case PASSIVE -> target == FOLLOW || target == GUARD || target == REGROUP || target == BUILD
+                    || target == COMBAT;
             case COMBAT -> target == FOLLOW || target == GUARD || target == BUILD
                     || target == REGROUP || target == PASSIVE;
             case BUILD -> target == BUILD_PAUSED || target == COMBAT || target == REGROUP

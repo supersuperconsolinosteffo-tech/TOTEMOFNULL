@@ -101,7 +101,8 @@ class BotModelTest {
         assertFalse(bot.setMode(BotState.COMBAT));
         assertFalse(bot.setMode(BotState.REGROUP));
         assertEquals(BotState.FOLLOW, bot.mode());
-        assertThrows(IllegalArgumentException.class, () -> bot(BotState.COMBAT));
+        assertThrows(IllegalArgumentException.class,
+                () -> new Bot(UUID.randomUUID(), UUID.randomUUID(), 1, NullRank.SOLDIER, "abcdefghijkl", BotState.COMBAT, BotState.COMBAT));
     }
 
     @Test
@@ -113,6 +114,13 @@ class BotModelTest {
         assertNull(bot.combatTarget());
         assertFalse(bot.setMode(BotState.GUARD));
         assertEquals(BotState.DEAD, bot.state());
+    }
+
+    @Test
+    void passiveUnitMayDefendItselfButKeepsItsMode() {
+        Bot bot = bot(BotState.PASSIVE);
+        assertTrue(bot.transitionTo(BotState.COMBAT), "self-defense is allowed in PASSIVE");
+        assertEquals(BotState.PASSIVE, bot.mode());
     }
 
     @Test
