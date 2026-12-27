@@ -24,7 +24,7 @@ mvn -B clean verify                 # builds target/TotemOfNull.jar and runs the
 
 ```bash
 mvn -B -q package -DskipTests
-scripts/functional-test.sh          # four server phases on one data directory (server-functional/), then one live-client phase (server-live/)
+scripts/functional-test.sh          # phases 1-4 on server-functional/, phase 5 live client (server-live/), phases 6-7 behaviour (server-behaviour/)
 ```
 
 Outputs:
@@ -43,6 +43,8 @@ Phases:
 2. Restart; restored units checked; Void Link of army A.
 3. Restart; the Void Link is persisted.
 4. `combat.inter-army-hostility` set to `false` in the server config; two fresh armies; isolation checks with hostility off.
+6. A real client on a fresh server (`server-behaviour/`, `spawn-monsters=false`). Four units. FOLLOW with real movement samples (walks east across the chunk boundary at x=96, then north and south), PASSIVE hold and self-defense, REGROUP travel, combat interrupting FOLLOW and resuming it, GUARD radius, defense inside the area, no pursuit outside, and FOLLOW cancelling GUARD. Ends in GUARD and stops the server.
+7. The same data directory on a restarted server. Army, mode, guard point and guard behaviour are restored once; then the army is removed and cleanup is checked.
 
 ## CI
 

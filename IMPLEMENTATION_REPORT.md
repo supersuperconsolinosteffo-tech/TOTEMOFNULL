@@ -22,17 +22,20 @@ A green CI run is not a substitute for these labels. Compilation is not implemen
 
 ## Evidence used in this report
 
-- Latest CI run for the code described here: https://github.com/supersuperconsolinosteffo-tech/TOTEMOFNULL/actions/runs/52094862045 on commit `d6c2d44`. All jobs succeeded.
-- Unit tests, same run: 83 total, 83 PASS, 0 FAIL, 0 SKIPPED (13 test classes).
-- Functional harness, same run, read from the complete `Functional results` check text: total=143, PASS=139, FAIL=0, NOT_TESTED=4. Per phase (unique checks): phase 1 = 81, phase 2 = 27, phase 3 = 2, phase 4 = 8, phase 5 = 25 (all PASS). The check text repeats the NOT_TESTED lines at its end, which is why the raw line count is higher.
+- Latest verified CI run for the code described here: https://github.com/supersuperconsolinosteffo-tech/TOTEMOFNULL/actions/runs/52102021894 on commit `03ce251`. All five jobs succeeded.
+- Unit tests, same run: total=114, PASS=114, FAIL=0, SKIPPED=0 (up from 96; 18 new tests: `PathProgressTest` 7, `MovementPolicyTest` 3, `EngagementRulesTest` 7, `BotModelTest` 1).
+- Functional harness, same run, read from the complete `Functional results` check text: total=185, PASS=181, FAIL=0, NOT_TESTED=4. Phase 5 = 25 PASS, phase 6 = 34 PASS, phase 7 = 8 PASS (unique checks). The four NOT_TESTED items are listed below.
+- Earlier runs for the same behaviour work, kept for the record: `52099260011` (`6aecaa6`, 3 FAIL: caused by a swapped north/south walk direction and by harness sampling), `52100217129` (`25363a13`, 3 FAIL: stale client command files and a leader death), `52102021894` (`03ce251`, 0 FAIL).
 - Live server evidence per phase is printed in the `FT_SUITE_COMPLETE phase=n checks=N` lines; the script fails if a phase's reported count differs from the FT lines captured.
 - Annotation feeds on check runs are capped and incomplete. The check-run text is the authoritative record.
 
 ## Real-player test infrastructure
 
 - `scripts/ci/test-player/test-player.js` is a headless protocol client (Mineflayer). It joins the Paper server in offline mode as `FtLeader`, so the server creates a real `Player` with inventory, permissions, gamemode and attack handling.
-- Control channel: the harness writes `bot-cmd.json` (one command at a time, atomic rename) and the client writes `bot-ack.json`. Actions: `status`, `chat` (real chat command packet), `attackNearest` (real attack packets), `quit`. The client's acknowledgement is only evidence that an action was sent; every gameplay assertion is made from server state (damage events, entity health, army and Citizens registries, resurrect events).
-- Phase 5 runs on a fresh server directory (`server-live/`) so that state from phases 1–4 cannot leak into it. The script starts the client only after port 25565 opens, and always stops it.
+- Control channel: the harness writes `bot-cmd.json` (one command at a time, atomic rename) and the client writes `bot-ack.json`. Actions: `status`, `chat` (real chat command packet), `attackNearest` (real attack packets), `walk` (holds the forward key for a bounded time at a yaw; the view direction is `(-sin yaw, -cos yaw)`, so yaw 0 is north and 180 is south), `quit`.
+- Client readiness: the client only acts once its own entity exists; the harness polls `status` until `spawned=true` before any behaviour phase moves the leader. The harness deletes stale control files before each client-driven phase starts; a stale command file once advanced the client's counter and silenced a whole phase.
+- Phase 6 and 7 run on `server-behaviour/` with `spawn-monsters=false`, so that natural zombies cannot kill the unarmoured leader during the long run. Harness-created zombies are unaffected. The client's acknowledgement is only evidence that an action was sent; every gameplay assertion is made from server state (damage events, entity health, army and Citizens registries, resurrect events).
+- Phase 5 runs on a fresh server directory (`server-live/`) so that state from phases 1–4 cannot leak into it. Phase 6 runs on a fresh `server-behaviour/`; phase 7 restarts that same directory. The script starts the client only after port 25565 opens, and always stops it.
 - Cleanup: the phase removes the zombies it spawned, deletes its army, and checks that no Citizens NPC and no chunk ticket remains. Each CI run starts from a fresh server directory.
 - Limitations: one client only; no survival-death test of the client beyond the totem path; the client is offline-mode, so no signed chat profile.
 
@@ -50,9 +53,6 @@ Status: `IMPLEMENTED_AND_LIVE_VERIFIED`. Location: `scripts/ci/test-player/`, `s
 | Same-army friendly fire blocked | IMPLEMENTED_AND_LIVE_VERIFIED | `FriendlyFireProtection` | `ArmyIsolationTest` | `isolation.hostility-on.same-army-*.blocked`, phase 4 `isolation.hostility-off.same-army-*` | — |
 | Foreign-army hostility ON / OFF | IMPLEMENTED_AND_LIVE_VERIFIED | `FriendlyFireProtection.Side`, config `combat.inter-army-hostility` | `ArmyIsolationTest` (5) | phase 1 `isolation.hostility-on.cross-army-*.damaged`, phase 4 `isolation.hostility-off.cross-army-*.blocked` | — |
 | Ordinary hostile mob damages unit | IMPLEMENTED_AND_LIVE_VERIFIED | `BotDamageListener` | — | `isolation.hostility-on.hostile-zombie.damages-unit`, phase 4 counterpart | — |
-| Leader protection by a foreign or same-army unit (directed attack) | IMPLEMENTED_AND_UNIT_TESTED | `ArmyIsolationTest` | 5 tests | Covered by `live.combat.no-unit-damage-to-leader` only in the sense that no unit hit the leader. | A directed attack on the leader was not scripted. |
-| PASSIVE mode: no initiation, no assist | IMPLEMENTED_BUT_NOT_LIVE_VERIFIED | `CombatManager.engage` returns false for PASSIVE | `BotStateTest` (state rules only) | — | Not scripted in phase 5. |
-| FOLLOW / GUARD / REGROUP movement | IMPLEMENTED_BUT_NOT_LIVE_VERIFIED | `ArmyManager.setMode`, `regroup`, `BotState` | `BotStateTest` | Mode command reachable through `/null` (permission checks live) | Not scripted: no check that NPCs move. |
 | Commands: usage, requires-army, requires-player, permission denial | IMPLEMENTED_AND_LIVE_VERIFIED | `NullCommand` | — | phase 1 `cmd.*` (non-player senders via the registered PluginCommand); phase 5 `live.command.permission-denied-via-client` (real client, deopped), `live.command.invalid-count-via-client` | — |
 | Commands: `/null spawn` from a real client | IMPLEMENTED_AND_LIVE_VERIFIED | `NullCommand.spawn` | — | `live.command.spawn-via-client-chat` (2 units, all spawned in Citizens) | — |
 | `give` and the Totem duplicate guard | IMPLEMENTED_AND_LIVE_VERIFIED | `NullCommand.giveTotem`, `holdsNullTotem` | — | `cmd.give.service.first-grant`, `cmd.give.service.no-duplicate`, `live.totem.bound-totem-given` | — |
@@ -71,14 +71,24 @@ Status: `IMPLEMENTED_AND_LIVE_VERIFIED`. Location: `scripts/ci/test-player/`, `s
 | Army isolation (phase-level) | IMPLEMENTED_AND_LIVE_VERIFIED | `FriendlyFireProtection`, `CombatManager.candidate` | `ArmyIsolationTest` (5) | see isolation rows above | — |
 | Skin configuration and failure path | IMPLEMENTED_AND_LIVE_VERIFIED | `NullSkinManager` | — | `skin.failure.handled` | — |
 | Skin applied and visible to a client | NOT_IMPLEMENTED (verification not possible yet) | `NullSkinManager` (no signed texture configured) | — | `skin.black.applied` NOT_TESTED | No signed texture in the repo or on the test server. Client-side appearance is not checked by the client (Mineflayer does not render). |
-| Sentinel integration | NOT_IMPLEMENTED | Sentinel 2.9.4 is installed on the test server only | — | `sentinel.integration` NOT_TESTED | Not started in this phase. |
 | Schematic parsing and physical construction | BLOCKED | `construction/*` (queue, safety logic) | `BuildTaskQueueTest` (6), `SchematicSafetyAndQueueTest` (6) | `construction.physical.placement` NOT_TESTED | No runnable Java 21 WorldEdit or FAWE build for Paper 1.21.11 found (see Blockers). Not re-investigated in this phase. |
-| Combat state cleanup on NPC death or removal | IMPLEMENTED_BUT_NOT_LIVE_VERIFIED | `BotDeathListener`, `ArmyManager.removeDeadBot` | — | — | Not scripted. |
-| Multi-army lifecycle stress | NOT_IMPLEMENTED | — | — | — | Not started in this phase. |
 | Void Link isolation for a second leader | NOT_TESTED | `ArmyRegistryTest` only | 1 test | `void-link.other-leader-isolated` NOT_TESTED: the harness has one Void Link army in phase 2. | Needs a second army in phase 2. |
 | CI pipeline and reporting | IMPLEMENTED_AND_LIVE_VERIFIED | `.github/workflows/build.yml`, `scripts/ci/publish_check.py` | — | Unit and functional check runs published with full text; functional totals checked against per-phase `checks=` counts. | Job logs and artifact blobs are not downloadable from the build sandbox; check runs are the reporting channel. |
+| FOLLOW: real Citizens navigation, spacing, re-path, chunk crossing | IMPLEMENTED_AND_LIVE_VERIFIED | `core/UnitNavigator.drive`, `core/PathProgress`, `ArmyManager.tickMovement`/`moveBot` | `PathProgressTest` (7), `MovementPolicyTest` (3) | `behaviour.follow.*` (leader moved 12.95 blocks, units moved 11.72 minimum, spacing 2.25, continues after the chunk crossing at x=96, repath after the second walk), `behaviour.resume.*` | Leader disconnect and reconnect during FOLLOW not tested. Only the flat test world. |
+| GUARD: real radius, defend inside, no pursuit outside, cancel, restart | IMPLEMENTED_AND_LIVE_VERIFIED | `EngagementRules`, `CombatManager.insideGuardArea/pursuitAllowed`, `ArmyManager.usableGuardPoint` | `EngagementRulesTest` (7) | `behaviour.guard.units-hold-guard-area` (max 4.05 of 12.00), `behaviour.guard.defends-inside-area`, `behaviour.guard.no-pursuit-outside-area` (0 unit hits outside), `behaviour.guard.returns-to-guard-after-combat`, `behaviour.guard.follow-cancels-guard`, `behaviour.restart.guard-point-restored` (drift 0.00), `behaviour.restart.guard-behaviour-restored` | Guard point is set at the leader's position; invalid-guard fallback to the leader is implemented but not live tested. |
+| PASSIVE: hold, no initiation, no assist, direct self-defense only | IMPLEMENTED_AND_LIVE_VERIFIED | `EngagementRules.onUnitAttacked`, `CombatManager.onUnitAttacked/defendSelf`, `PlayerCombatListener` | `EngagementRulesTest` | `behaviour.passive.units-hold-position` (max 0.00), `behaviour.passive.no-assist-on-leader-attack` (0 unit hits, none in COMBAT) with `behaviour.passive.leader-attacks-hostile` (3 hits), `behaviour.passive.self-defense-hits` (1), `behaviour.passive.defender-only`, `behaviour.passive.returns-to-hold` | Leader defense under PASSIVE is not implemented (the leader is not defended by PASSIVE units). Sentinel PASSIVE policy not checked. |
+| REGROUP: travel to the leader, arrival restores the configured mode | IMPLEMENTED_AND_LIVE_VERIFIED | `ArmyManager.regroup`, `moveBot` (REGROUP arrival), `Bot.transitionTo` | `BotModelTest`, `BotStateTest` | `behaviour.regroup.distant-units-travel` (min 7.04), `behaviour.regroup.spacing` (2.86), `behaviour.regroup.arrival-restores-configured-mode` (PASSIVE) | REGROUP interrupted by a valid hostile is not live tested. Regroup destination is not persisted (regroup is temporary). |
+| Combat interrupts FOLLOW and returns to FOLLOW | IMPLEMENTED_AND_LIVE_VERIFIED | `CombatManager.engage`, `release`, `Bot.returnFromCombat` | `ArmyRegistryTest` | `behaviour.combat.units-assist-during-follow` (1 unit hit, army engaged), `behaviour.combat.released-after-target-removed`, `behaviour.combat.follow-resumes-after-combat` (min 8.96) | Combat with REGROUP and with BUILD not live tested. |
+| Combat policy shared by listeners and Sentinel | IMPLEMENTED_BUT_NOT_LIVE_VERIFIED | `TargetValidator`, `EngagementRules` used by `CombatManager` | `CombatRulesTest`, `EngagementRulesTest` | Listener paths covered by the behaviour checks above | Sentinel does not use this policy yet (see Sentinel row). |
+| Combat state cleanup on NPC death or removal | IMPLEMENTED_BUT_NOT_LIVE_VERIFIED | `BotDeathListener`, `ArmyManager.removeDeadBot`, `UnitNavigator.release` | `ArmyRegistryTest` | `behaviour.cleanup.army-removed` (NPCs gone after `destroyArmy`) | Death of one unit mid-combat not live tested. |
+| Leader protection by a foreign or same-army unit (directed attack) | IMPLEMENTED_AND_UNIT_TESTED | `ArmyIsolationTest`, `FriendlyFireProtection` | 5 tests | Only `live.combat.no-unit-damage-to-leader` (0 unit hits on leader) | A directed attack on the leader by a second army was not scripted. |
+| Sentinel integration | NOT_IMPLEMENTED | Sentinel 2.9.4 is installed on the test server only | — | `sentinel.integration` NOT_TESTED | Not started. |
+| Multi-army lifecycle stress | NOT_IMPLEMENTED | — | — | — | Not started. |
+| Skins: black skin and visibility | NOT_IMPLEMENTED (verification not possible yet) | `NullSkinManager` | — | `skin.black.applied` NOT_TESTED | See Blockers. |
+| Ranged (crossbow) | NOT_IMPLEMENTED | — | — | — | Decision: not assigned yet; no crossbow is equipped. |
+| Totem TOTEM_DESTROYED and ADMIN_RECALL modes | IMPLEMENTED_BUT_NOT_LIVE_VERIFIED | `NullTotemListener.onDeath`, `onItemDamage`, `/null voidlink` | — | `cmd.voidlink.wrong-mode` only | Needs a phase with the mode changed in config. |
 
-## NOT_TESTED checks in the latest run
+## NOT_TESTED checks in the latest run (`52102021894`)
 
 - `construction.physical.placement`: needs a runnable WorldEdit or FAWE for Paper 1.21.11 on Java 21. Not installed.
 - `sentinel.integration`: the plugin does not call Sentinel yet.
@@ -92,27 +102,28 @@ Status: `IMPLEMENTED_AND_LIVE_VERIFIED`. Location: `scripts/ci/test-player/`, `s
 
 ## Army behaviour architecture (Priority 1)
 
-Status: `IMPLEMENTED_AND_UNIT_TESTED` for the state model. Not live verified yet.
+Status: FOLLOW, GUARD, PASSIVE and REGROUP movement are `IMPLEMENTED_AND_LIVE_VERIFIED` (see the area table). Combat interruption is live verified for FOLLOW and GUARD. REGROUP combat, leader disconnect and reconnect, and the Sentinel policy are not live verified.
 
-- Classes: `core/Bot` (mode, activity, combat target held separately), `core/BotState` (transition table), `core/ArmyManager` (`setMode`, `regroup`, `tickMovement`, `moveBot`), `combat/CombatManager` (`engage`, `release`), `persistence/DataManager` (persists the configured mode only).
-- Configured mode (FOLLOW, GUARD, PASSIVE) is stored in `Bot.mode` and changed only through `Bot.setMode`. Combat, building and regrouping never overwrite it.
-- Mode change during combat takes effect when combat ends. A regroup that arrives during combat resumes after combat. A regroup ends in the unit's configured mode, not always FOLLOW.
-- Navigation ownership is by activity: `ArmyManager.tickMovement` owns FOLLOW, GUARD and REGROUP; `CombatManager` owns COMBAT (its old navigation is cancelled on entry); `BuildManager` owns BUILD. PASSIVE holds position and cancels navigation on switch. This is an explicit owner per activity, not yet a separate per-unit controller object.
-- Unit tests: `core/BotModelTest` (12 tests) and the updated `ArmyRegistryTest`. CI run 52096737669 on `b4803c0`: unit tests total=96 PASS=96 FAIL=0.
-- Not done in this step: a per-unit controller class, failed-navigation recovery, configurable spacing, guard radius enforcement, PASSIVE direct-attack defense policy in `CombatManager`, and live tests for FOLLOW, GUARD, PASSIVE and REGROUP.
-- Limitation: the teleport in `moveBot` (distance above 40 blocks) is still a recovery path and not yet removed.
+- Configured mode (FOLLOW, GUARD, PASSIVE) is `Bot.mode`, changed only through `Bot.setMode`. Activity (FOLLOW, GUARD, PASSIVE, COMBAT, BUILD, BUILD_PAUSED, REGROUP, DEAD) is `Bot.state`, governed by the transition table in `BotState`. Combat, building and regrouping never overwrite the mode.
+- Navigation ownership: `core/UnitNavigator` is the only class that issues Citizens navigation commands. Every command names an owner (`MOVEMENT`, `COMBAT`, `BUILD`) and is refused when the unit's activity belongs to another owner (`core/MovementPolicy`). A handover between owners cancels the previous path first. PASSIVE and DEAD units have no owner and hold position.
+- Movement progress: `core/PathProgress` counts stalls (60 ticks without progress), retries a failed path up to 3 times, then holds the unit until its goal moves 3 blocks. There is no movement teleport in FOLLOW, GUARD or REGROUP. Units are driven by `ArmyManager.tickMovement` (every 10 ticks) toward evenly spaced ring positions around the leader (FOLLOW, REGROUP) or the guard point (GUARD, radius = min(2.5, guard radius / 2)).
+- Combat policy: `combat/EngagementRules` holds the shared rules: PASSIVE never initiates or assists; a directly attacked PASSIVE unit defends only itself (`DEFEND_SELF`) and keeps its mode; GUARD engages only inside its radius and pursues only within radius + 4 blocks; a self-defense ends after 400 ticks (20 s). `CombatManager` applies these rules through `TargetValidator`.
+- Persistence: the configured mode of each unit is saved with its record (`DataManager.BotRecord` state field); the army's guard point is saved in `ArmyRecord.guard`. Combat targets and regroup destinations are not saved. Restore is verified live: mode GUARD and guard point (drift 0.00) survive a real restart, and each unit is restored once (`behaviour.restart.*`).
+- Remaining teleport: `BuildManager.recover` may teleport a builder one short step when `building.tactical-teleport` is enabled and the builder is stuck. This is a construction recovery, not movement, and is gated by configuration. It is not used by FOLLOW, GUARD, PASSIVE or REGROUP.
+- Live defects found and fixed in this milestone: a 40-block teleport in ordinary movement (removed); REGROUP arrival set FOLLOW instead of the configured mode; builders returned to army mode instead of their own; combat could not start from PASSIVE for self-defense (now allowed without changing the mode).
+- Not verified live: REGROUP interrupted by a valid hostile; leader disconnect and reconnect during any mode; guard with an invalid guard point; PASSIVE leader defense (not implemented).
 
 ## Remaining work
 
-Not done in this phase, in order of priority:
+Not done in this milestone, in priority order:
 
-1. PASSIVE, FOLLOW, GUARD, and REGROUP behaviour checks with real movement, combat interruption and restoration, and restart persistence of mode and guard location.
-2. Sentinel integration: configure NULL NPCs, route target selection through `TargetValidator`, and verify attack, leader protection, same-army protection, foreign-army policy, PASSIVE, removal, and restart.
-3. Physical construction: re-test the WorldEdit/FAWE runtime with current releases; if it loads, implement schematic loading and NPC placement.
-4. Ranged equipment: the crossbow decision is unresolved. No ranged combat mode exists.
-5. Skins: configure a valid signed texture fixture, check application and restart, and report visibility as not checked unless a client renders it.
-6. Multi-army stress and lifecycle testing (multiple leaders, repeated spawn/restore, leader disconnect, Void Link of one army among several, no leaked tasks or tickets).
-7. Void Link in TOTEM_DESTROYED and ADMIN_RECALL modes (needs a phase with the mode changed in config).
+1. Combat matrix items not yet live: REGROUP interrupted by a valid hostile (combat, then REGROUP); FOLLOW with leader disconnect and reconnect; GUARD with an invalid guard point.
+2. Sentinel (Priority D): detect Sentinel and its compatibility, configure real NULL NPCs, route target selection through the shared policy, prevent leader and same-army attacks, respect foreign-army hostility, modes and combat overrides, and clean up on removal. Not started; the plugin does not call Sentinel.
+3. Multi-army (Priority E): at least three armies with different leaders; mode, ownership and chunk-ticket isolation; deletion and Void Link isolation; repeated spawn and removal; restart restore. Not started. The `void-link.other-leader-isolated` check needs this.
+4. Totem modes (Priority F): TOTEM_DESTROYED via the real death event, and ADMIN_RECALL via an authorised admin command, each in its own server phase. Not started.
+5. Skins (Priority G): a valid signed texture fixture and production source; apply, restart restore, and client receipt. Blocked by the missing signed texture.
+6. Ranged (Priority G): the crossbow decision is not made; no crossbow is equipped; no ranged combat mode exists.
+7. Construction stays BLOCKED (see Blockers).
 
 ## Diagnostics
 
