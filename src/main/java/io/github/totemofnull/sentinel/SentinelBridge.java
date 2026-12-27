@@ -1,5 +1,6 @@
 package io.github.totemofnull.sentinel;
 
+import io.github.totemofnull.combat.CombatManager;
 import io.github.totemofnull.sentinel.SentinelCompatibility.Status;
 import net.citizensnpcs.api.npc.NPC;
 import org.bukkit.Bukkit;
@@ -16,8 +17,8 @@ import java.util.logging.Logger;
  * return-to-path-point teleport) and its attacks would compete with {@code UnitNavigator} and {@code CombatManager},
  * which are the only controllers. The bridge therefore:
  * <ul>
- *   <li>attaches a {@code SentinelTrait} to every managed NPC with teleporting disabled (the trait is
- *       the only way Sentinel's targeting loop runs on the NPC);</li>
+ *   <li>attaches a {@code SentinelTrait} to every managed NPC with teleporting disabled, damage pinned to
+ *       {@code CombatManager.DAMAGE} and Sentinel's armour recalculation disabled;</li>
  *   <li>vetoes, through {@link SentinelVetoListener}, every Sentinel attack, path request and chase-target
  *       change for a managed NPC, so Sentinel decides but never moves or strikes.</li>
  * </ul>
@@ -71,6 +72,13 @@ public final class SentinelBridge {
         }
         var trait = npc.getOrAddTrait(org.mcmonkey.sentinel.SentinelTrait.class);
         trait.disableTeleporting = true;
+        // Sentinel rewrites damage on both sides of a hit unless these fields are pinned (verified in Sentinel 2.9.4
+        // SentinelTrait.whenAttacksAreHappeningFromMe / whenAttacksAreHappeningToMe): outgoing melee is replaced by a
+        // weapon table value (1 when unarmed), and incoming hits recalculate an armour reduction that zeroes damage on
+        // fully armoured NULL units. CombatManager owns damage, so the damage is pinned to its constant and Sentinel's
+        // armour recalculation is disabled so vanilla armour applies once.
+        trait.damage = CombatManager.DAMAGE;
+        trait.armor = 0;
         managedNpcIds.add(npc.getId());
         return true;
     }
