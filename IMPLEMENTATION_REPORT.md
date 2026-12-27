@@ -146,3 +146,14 @@ Attempt 2 (`888b6ea`): pin the trait's `damage` to `CombatManager.DAMAGE` and se
 Decision (`a7664b9`): NULL NPCs do not carry a `SentinelTrait`. Autonomous Sentinel targeting is disabled, which is the documented fallback for a conflicting autonomous controller. The bridge keeps Sentinel detection, the version gate (2.9.4 only), and removal of any stale trait on create, restore and check. The veto listener was removed because nothing is left for it to act on.
 
 Limitations: Sentinel is not providing any targeting for NULL units. The exact damage path that zeroes victim-side hits was not isolated to one line, so the trait cannot be re-enabled without further live diagnosis.
+
+## CI evidence for this milestone (Sentinel increment)
+
+| Commit | Run | Unit | Functional | Notes |
+|---|---|---|---|---|
+| `c69b85f` | `52116477033` | 114/114 (before the new unit test) | total=187 PASS=170 FAIL=14 NOT_TESTED=3 | Trait attached; Sentinel vetoed the chase, but cross-army and unit-combat damage regressed |
+| `888b6ea` | `52117575013` | 118/118 | total=187 PASS=174 FAIL=10 NOT_TESTED=3 | Damage and armour pinned; cross-army damage still 0 |
+| `a7664b9` | `52118696545` | 118/118 | total=187 PASS=181 FAIL=3 NOT_TESTED=3 | Trait removed; 3 GUARD checks failed (`behaviour.guard.follow-cancels-guard`, `behaviour.guard.reassigned-holds-area`, `behaviour.restart.guard-behaviour-restored`) |
+| `0ab9ffb` | `52119648175` | 118/118 | total=187 PASS=184 FAIL=0 NOT_TESTED=3 | Same code as `a7664b9` plus docs; the GUARD checks passed. Treated as a flaky GUARD timing check (not reproduced in this run), and not hidden. |
+
+The GUARD flake is not diagnosed. It should be fixed, or proven deterministic, before the GUARD claims are relied on in the final milestone report.
