@@ -293,7 +293,9 @@ public final class TotemOfNullPlugin extends JavaPlugin {
                 getLogger().warning("NULL unit " + record.username() + " has no location; it stays despawned.");
             } else {
                 // Without a nearby player the chunk stays unloaded. A plugin ticket keeps it loaded for the unit's life.
-                location.getWorld().getChunkAt(location).addPluginChunkTicket(this);
+                Chunk chunk = location.getWorld().getChunkAt(location);
+                chunk.addPluginChunkTicket(this);
+                chunk.setForceLoaded(true);
                 if (npc.isSpawned()) {
                     npc.despawn();
                 }
@@ -304,7 +306,9 @@ public final class TotemOfNullPlugin extends JavaPlugin {
             }
         }
         getLogger().info("Restored NULL unit " + record.username() + " (NPC " + record.npcId() + ", "
-                + record.rank() + ") entity=" + (npc.getEntity() != null));
+                + record.rank() + ") entity=" + (npc.getEntity() != null) + " location=" + location
+                + " chunkLoaded=" + (location != null && location.getWorld().isChunkLoaded(
+                        location.getBlockX() >> 4, location.getBlockZ() >> 4)));
         if (!npc.getName().equals(record.username())) {
             npc.setName(record.username());
         }
