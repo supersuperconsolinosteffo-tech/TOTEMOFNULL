@@ -52,6 +52,8 @@ public final class PluginSettings {
     public final double minBlocksPerSecondPerBot;
     public final int maxGlobalPlacementsPerTick;
     public final boolean pauseOnCombat;
+    /** When true, NULL armies that are not the same army may damage each other. Same-army damage is always blocked. */
+    public final boolean interArmyHostility;
     public final boolean skipAir;
     public final int retryLimit;
     public final boolean tacticalTeleportEnabled;
@@ -127,6 +129,7 @@ public final class PluginSettings {
         }
         this.maxGlobalPlacementsPerTick = clampInt(c, "building.max-global-placements-per-tick", 20, 1, 500, errors);
         this.pauseOnCombat = c.getBoolean("building.pause-on-combat", true);
+        this.interArmyHostility = c.getBoolean("combat.inter-army-hostility", true);
         this.skipAir = c.getBoolean("building.skip-air", true);
         this.retryLimit = clampInt(c, "building.retry-limit", 3, 0, 20, errors);
         this.tacticalTeleportEnabled = c.getBoolean("building.tactical-teleport-enabled", true);

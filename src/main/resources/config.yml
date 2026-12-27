@@ -17,6 +17,8 @@ combat:
   friendly-fire: false
   protect-leader: true
   protect-allies: true
+  # Different NULL armies may fight each other. Members of the same army never damage each other.
+  inter-army-hostility: true
 
 army:
   default-mode: FOLLOW

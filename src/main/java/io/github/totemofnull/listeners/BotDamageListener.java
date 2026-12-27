@@ -1,7 +1,7 @@
 package io.github.totemofnull.listeners;
 
 import io.github.totemofnull.combat.FriendlyFireProtection;
-import io.github.totemofnull.combat.FriendlyFireProtection.Role;
+import io.github.totemofnull.combat.FriendlyFireProtection.Side;
 import io.github.totemofnull.core.ArmyManager;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
@@ -29,13 +29,14 @@ public final class BotDamageListener implements Listener {
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void onDamageByEntity(EntityDamageByEntityEvent event) {
         Entity source = resolveSource(event.getDamager());
-        Role attacker = roleOf(source);
-        Role victim = roleOf(event.getEntity());
+        Side attacker = sideOf(source);
+        Side victim = sideOf(event.getEntity());
         boolean explosion = event.getCause() == EntityDamageEvent.DamageCause.ENTITY_EXPLOSION
                 || event.getCause() == EntityDamageEvent.DamageCause.BLOCK_EXPLOSION;
+        boolean hostile = armies.settings().interArmyHostility;
         boolean blocked = explosion
-                ? FriendlyFireProtection.blocksExplosion(attacker, victim)
-                : FriendlyFireProtection.blocksDamage(attacker, victim);
+                ? FriendlyFireProtection.blocksExplosion(attacker, victim, hostile)
+                : FriendlyFireProtection.blocksDamage(attacker, victim, hostile);
         if (blocked) {
             event.setCancelled(true);
         }
@@ -56,16 +57,19 @@ public final class BotDamageListener implements Listener {
         return current;
     }
 
-    Role roleOf(Entity entity) {
+    /** Army ownership of an entity, or null when it is not part of any NULL army. */
+    Side sideOf(Entity entity) {
         if (entity == null) {
-            return Role.NONE;
+            return null;
         }
-        if (entity instanceof Player player && armies.armyOfLeader(player.getUniqueId()).isPresent()) {
-            return Role.LEADER;
+        if (entity instanceof Player player) {
+            var army = armies.armyOfLeader(player.getUniqueId());
+            if (army.isPresent()) {
+                return new Side(army.get().id(), true);
+            }
         }
-        if (armies.botOfEntity(entity).isPresent()) {
-            return Role.UNIT;
-        }
-        return Role.NONE;
+        return armies.botOfEntity(entity)
+                .map(bot -> new Side(bot.armyId(), false))
+                .orElse(null);
     }
 }

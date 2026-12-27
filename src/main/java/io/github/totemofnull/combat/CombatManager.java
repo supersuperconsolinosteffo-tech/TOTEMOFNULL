@@ -59,14 +59,11 @@ public final class CombatManager {
         if (leader == null || !(attacker instanceof LivingEntity living) || attacker.getUniqueId().equals(leader.getUniqueId())) {
             return false;
         }
-        if (armies.isNullEntity(attacker)) {
-            return false;
-        }
         double distance = living.getLocation().distance(leader.getLocation());
         if (distance > settings.aggroRange) {
             return false;
         }
-        Verdict verdict = TargetValidator.validate(candidate(living, leader, false), settings.disengageRange);
+        Verdict verdict = TargetValidator.validate(candidate(army, living, leader, false), settings.disengageRange);
         if (verdict != Verdict.VALID) {
             return false;
         }
@@ -100,7 +97,7 @@ public final class CombatManager {
                 if (!(raw instanceof LivingEntity target)) {
                     release(army);
                 } else {
-                    Verdict verdict = TargetValidator.validate(candidate(target, leader, false), settings.disengageRange);
+                    Verdict verdict = TargetValidator.validate(candidate(army, target, leader, false), settings.disengageRange);
                     if (verdict != Verdict.VALID || army.mode() == BotState.PASSIVE) {
                         release(army);
                     } else {
@@ -170,13 +167,33 @@ public final class CombatManager {
         }
     }
 
-    private Candidate candidate(LivingEntity target, Player leader, boolean self) {
+    /**
+     * Validation input for a target. A NULL unit of the same army, or of any army when inter-army hostility is off,
+     * is treated as a protected NULL target. Units of other armies are valid targets when hostility is on.
+     */
+    private Candidate candidate(Army army, LivingEntity target, Player leader, boolean self) {
         return new Candidate(
                 target.isValid() && !target.isDead(),
                 target.getWorld() == leader.getWorld(),
                 target.getUniqueId().equals(leader.getUniqueId()),
-                armies.isNullEntity(target),
+                isProtectedNullTarget(army, target),
                 self,
                 target.getWorld() == leader.getWorld() ? target.getLocation().distance(leader.getLocation()) : Double.MAX_VALUE);
+    }
+
+    /**
+     * True when this army must not attack the entity. Its own units and its own leader are always protected. Units
+     * and leaders of other armies are protected only when inter-army hostility is disabled.
+     */
+    private boolean isProtectedNullTarget(Army army, Entity target) {
+        var unit = armies.botOfEntity(target);
+        if (unit.isPresent()) {
+            return unit.get().armyId().equals(army.id()) || !settings.interArmyHostility;
+        }
+        var leaderArmy = armies.armyOfLeader(target.getUniqueId());
+        if (leaderArmy.isPresent()) {
+            return leaderArmy.get().id().equals(army.id()) || !settings.interArmyHostility;
+        }
+        return false;
     }
 }
