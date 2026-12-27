@@ -2,60 +2,78 @@
 
 A Paper plugin for Minecraft 1.21.11 that adds a Totem of Null, a Void Link mechanic, and a NULL NPC army built on Citizens.
 
-**Read [IMPLEMENTATION_REPORT.md](IMPLEMENTATION_REPORT.md) for the exact verification status.** In short: the plugin enables on the pinned server, Citizens NPCs, equipment, friendly-fire blocking, totem identity, Void Link removal and restart persistence are verified by a live functional harness. Commands, combat, promotion, skins, construction and Sentinel integration are not verified live, and Sentinel integration and rank-specific weapons are not implemented.
+**Status: partially implemented.** The authoritative per-area status, with the evidence for each claim, is in [IMPLEMENTATION_REPORT.md](IMPLEMENTATION_REPORT.md). Status labels used everywhere: `IMPLEMENTED AND VERIFIED`, `IMPLEMENTED BUT NOT LIVE-VERIFIED`, `PARTIALLY IMPLEMENTED`, `BLOCKED`, `NOT IMPLEMENTED`.
 
 ## Requirements
 
 - Java 21 and Maven
 - Paper 1.21.11, build 133
 - Citizens 2.0.42 (official dist, build 4200)
-- Sentinel 2.9.4 (build 534), installed but not yet integrated
-- WorldEdit: not installed. No runnable Java 21 build for Paper 1.21.11 was found (see the report).
+- Sentinel 2.9.4 (build 534): installed on the test server; the plugin does not use it (`NOT IMPLEMENTED`)
+- WorldEdit / FastAsyncWorldEdit: not installed on the test server. No Java 21 runnable build for Paper 1.21.11 was found (see the report). Schematic construction is `BLOCKED` at runtime.
 
 ## Build
 
 ```bash
-scripts/fetch-deps.sh server-deps   # downloads the pinned Paper, Citizens and Sentinel jars; installs the Sentinel API into ~/.m2
-mvn -B clean verify                 # builds target/TotemOfNull.jar and runs the 52 unit tests
+scripts/fetch-deps.sh server-deps   # pinned Paper, Citizens, Sentinel jars; installs the Sentinel API into ~/.m2
+mvn -B clean verify                 # builds target/TotemOfNull.jar and runs the unit tests
 ```
 
-## Functional test (live server)
+## Functional tests (live server)
 
 ```bash
-mvn -B -q package -DskipTests       # or use the jar from the build job
-scripts/functional-test.sh          # three server phases on a fresh server-functional/ directory
+mvn -B -q package -DskipTests
+scripts/functional-test.sh          # four server phases on one data directory (server-functional/)
 ```
 
-Results are written to `functional-results.txt`. Exit code is non-zero on any FAIL or on a missing phase completion.
+Outputs:
 
-Manual verification (not automated; requires a player client on a disposable world):
+- `functional-results.txt`: every check as `FT|phase|id|PASS|FAIL|NOT_TESTED|detail`
+- `functional-summary.txt`: exact totals, the failed checks, and the NOT_TESTED list
+- `ft-log-phase<n>.txt` and `server-functional/server-phase<n>.log`: filtered and complete server logs
+- The `Functional results` check run on the commit carries the full results text, so it can be read through the Checks API.
 
-1. **Commands**: join as a player and run `/null spawn 2 soldier`, `/null follow`, `/null guard`, `/null passive`, `/null regroup`, `/null promote`, `/null killall`, `/null give`. Expect each to report success only when the state actually changed.
-2. **Combat**: attack a hostile mob with the leader; the units should assist and disengage afterwards. Have a hostile mob attack the leader; the units should respond.
-3. **Totem**: give yourself the custom totem with `/null give`; lethal damage should activate it according to `voidLinkMode`. Vanilla totems must not activate it. Moving it between slots must not activate it.
-4. **Skins**: set `skins.texture` and `skins.signature` in `config.yml` and check that new units wear the black skin. This is not verified.
+The script fails on any FAIL, a missing phase completion, or a mismatch between the checks the harness reports and the lines captured.
+
+Phases:
+
+1. Army A (3 units) and army B (2 units) with inter-army hostility on; isolation checks; a chunk-ticket movement check; army B deleted.
+2. Restart; restored units checked; Void Link of army A.
+3. Restart; the Void Link is persisted.
+4. `combat.inter-army-hostility` set to `false` in the server config; two fresh armies; isolation checks with hostility off.
 
 ## CI
 
 `.github/workflows/build.yml`:
 
-1. **build**: fetches pinned dependencies, runs `mvn -B clean verify`, publishes Maven errors as annotations, uploads `TotemOfNull.jar`.
-2. **smoke**: starts a headless Paper 1.21.11 server with Citizens, Sentinel and TotemOfNull; fails unless each enables and the server shuts down cleanly.
-3. **functional**: runs `scripts/functional-test.sh` (three server phases) and fails on any FAIL. Uploads server logs and results.
+1. **build**: pinned dependencies, `mvn -B clean verify`, a `Unit tests` check run with each test's outcome, uploads the jar and reports.
+2. **smoke**: headless Paper 1.21.11 with Citizens, Sentinel and TotemOfNull; each must enable and the server must shut down cleanly.
+3. **functional**: `scripts/functional-test.sh`, a `Functional results` check run with the full text, uploads diagnostics.
 
-## Commands
+Every job has an explicit timeout. No mandatory step uses `continue-on-error`.
 
-`/null` with subcommands `spawn`, `follow`, `guard`, `passive`, `regroup`, `build`, `killall`, `promote`, `give`. Permissions are under `totemofnull.*` (see `plugin.yml`).
+## Manual verification (not automated)
+
+These need a player client on a disposable world and are not verified by the harness:
+
+- Commands as a player: `/null spawn`, `follow`, `guard`, `passive`, `regroup`, `promote`, `killall`, `give`, `build`.
+- Combat with a connected leader: assist and defense against hostile mobs and other armies.
+- Totem activation by real lethal damage, slot movement, and vanilla Totem rejection.
+- Skins: set `skins.texture` and `skins.signature` to a valid signed texture, then check the NPCs visually.
+
+## Commands and permissions
+
+`/null` with subcommands `spawn`, `follow`, `guard`, `passive`, `regroup`, `build`, `killall`, `promote`, `give`. Permission nodes are under `totemofnull.*` in `plugin.yml`. The command code exists, but player-facing command behavior is `IMPLEMENTED BUT NOT LIVE-VERIFIED`.
 
 ## Configuration
 
-See `src/main/resources/config.yml`. Friendly fire is always disabled and Thorns is always prohibited; the plugin reports any override as a validation error.
+See `src/main/resources/config.yml`. Global friendly fire is always disabled and Thorns is always prohibited; the plugin reports any override as a validation error. `combat.inter-army-hostility` (default `true`) controls whether different NULL armies damage each other. Members of the same army never damage each other.
 
 ## Layout
 
 ```
 src/main/java/io/github/totemofnull/   plugin code (commands, combat, config, construction, core, listeners, npc, persistence, totem, util)
-src/test/java/                         52 JUnit 5 unit tests
+src/test/java/                         JUnit 5 unit tests
 functional-tests/                      test-only harness plugin (never shipped in TotemOfNull.jar)
-scripts/                               dependency fetch, smoke test, functional test, CI annotation helper
+scripts/                               dependency fetch, smoke test, functional test, CI helpers
 ```
