@@ -29,6 +29,11 @@ public final class UnitNavigator {
 
     /** A goal moves this far before a unit with a failed path is given another attempt. */
     static final double REARM_DISTANCE = 3.0;
+    /**
+     * A unit whose path failed is also re-armed after this many ticks, even if its goal has not moved. Without this, a
+     * unit stranded by a failed path toward a stationary leader (FOLLOW, GUARD anchor) never tries again.
+     */
+    static final int REARM_TICKS = 200;
     /** A destination moves this far before a new path is issued, which limits path recalculation. */
     static final double REPATH_DISTANCE = 2.0;
 
@@ -43,6 +48,7 @@ public final class UnitNavigator {
         Location lastLocation;
         boolean failed;
         Location failedAt;
+        int failedTicks;
 
         Assignment(Owner owner) {
             this.owner = owner;
@@ -74,11 +80,14 @@ public final class UnitNavigator {
             return Outcome.WAITING;
         }
         if (a.failed) {
-            if (a.failedAt.distance(goal) <= REARM_DISTANCE) {
+            a.failedTicks += elapsedTicks;
+            boolean goalMoved = a.failedAt.distance(goal) > REARM_DISTANCE;
+            if (!goalMoved && a.failedTicks < REARM_TICKS) {
                 return Outcome.FAILED;
             }
             a.failed = false;
             a.failedAt = null;
+            a.failedTicks = 0;
             a.progress.reset();
             goal = goalForAttempt.apply(0);
         }
@@ -137,6 +146,7 @@ public final class UnitNavigator {
             case FAILED -> {
                 cancel(npc);
                 a.failed = true;
+                a.failedTicks = 0;
                 a.failedAt = target.getLocation();
                 log.log(Level.FINE, "Unit {0} could not reach its target and disengages", bot.username());
                 return Outcome.FAILED;
@@ -192,6 +202,7 @@ public final class UnitNavigator {
                 cancel(npc);
                 a.destination = null;
                 a.failed = true;
+                a.failedTicks = 0;
                 a.failedAt = goal;
                 log.log(Level.FINE, "Unit {0} has no path to its goal and holds position", bot.username());
                 return Outcome.FAILED;

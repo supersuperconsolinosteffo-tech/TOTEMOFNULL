@@ -1616,7 +1616,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 int idle = resurrectLog.size();
                 leader.damage(1000.0);
                 waitTicks(() -> false, 60, () -> {
-                    boolean noChange = resurrectLog.size() == idle && armiesSurvive(armies, index);
+                    boolean noChange = resurrectLog.size() == idle && armiesMatchStage(armies, index);
                     check("multi.voidlink." + letter + ".repeat-without-totem-is-noop", noChange,
                             "new resurrect events=" + (resurrectLog.size() - idle));
                     voidLinkLeader(index + 1, a, b, c);
@@ -1629,10 +1629,14 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         return firstTotem(leader, new TotemIdentity(host)) != null;
     }
 
-    /** True when every army other than {@code dead} is still registered and has its units. */
-    private boolean armiesSurvive(List<Army> armies, int dead) {
+    /**
+     * True when the state after activating leader {@code index} is as expected: armies with a lower index were removed
+     * by earlier activations and must stay removed; armies with a higher index must still be registered.
+     */
+    private boolean armiesMatchStage(List<Army> armies, int index) {
         for (int i = 0; i < armies.size(); i++) {
-            if (i != dead && host.armies().army(armies.get(i).id()).isEmpty()) {
+            boolean present = host.armies().army(armies.get(i).id()).isPresent();
+            if (i < index && present || i > index && !present) {
                 return false;
             }
         }

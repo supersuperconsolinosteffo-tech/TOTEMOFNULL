@@ -344,11 +344,11 @@ public final class NullCommand implements CommandExecutor {
         if (!sender.hasPermission("totemofnull.admin")) {
             return fail(sender, "Missing permission totemofnull.admin.");
         }
-        if (args.length != 2) {
-            return fail(sender, "Usage: /null voidlink <leader-uuid>");
-        }
         if (settings.voidLinkMode != VoidLinkMode.ADMIN_RECALL) {
             return fail(sender, "The Void Link mode is not ADMIN_RECALL in the configuration.");
+        }
+        if (args.length != 2) {
+            return fail(sender, "Usage: /null voidlink <leader-uuid>");
         }
         UUID leader = CanonicalUuid.parse(args[1]).orElse(null);
         if (leader == null) {
