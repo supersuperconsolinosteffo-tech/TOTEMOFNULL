@@ -1169,18 +1169,19 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     private void liveTotemSlotMovement(Player bot, Army army, List<Bot> units, TotemIdentity identity) {
         ArmyManager armies = host.armies();
         UUID leaderId = bot.getUniqueId();
-        int slot = -1;
+        int found = -1;
         for (int i = 0; i < bot.getInventory().getSize(); i++) {
             if (identity.isTotemOfNull(bot.getInventory().getItem(i))) {
-                slot = i;
+                found = i;
                 break;
             }
         }
-        if (slot < 0) {
+        if (found < 0) {
             check("live.totem.bound-totem-in-inventory", false, "no bound Totem of Null in the client's inventory");
             liveQuit(bot, army);
             return;
         }
+        final int slot = found;
         ItemStack totem = bot.getInventory().getItem(slot).clone();
         // slot -> off-hand -> slot 5 -> original slot: every move is a real inventory change.
         bot.getInventory().setItem(slot, null);
