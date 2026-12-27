@@ -44,6 +44,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -181,9 +182,22 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                     && armies.armyOfLeader(LEADER).map(a -> a.id().equals(army.id())).orElse(false), "army " + army.id());
             checkChestTrim(npc, bot.rank());
             checkNoThorns(npc, rankName);
+            checkWeapon(npc, bot.rank(), "equipment");
             state.append(bot.npcId()).append('|').append(bot.rank().name()).append('|')
                     .append(bot.username()).append('\n');
         }
+        // Promotion on a dedicated SOLDIER unit: the NPC's equipment and name must change, and restart must keep it.
+        Bot promotee = makeUnit(armies, army, NullRank.SOLDIER, base.clone().add(6, 0, 0));
+        checkWeapon(registry.getById(promotee.npcId()), NullRank.SOLDIER, "equipment.promotee.before");
+        String promotedName = armies.promote(promotee, NullRank.GENERAL);
+        NPC promotedNpc = registry.getById(promotee.npcId());
+        check("promotion.rank-and-name", promotee.rank() == NullRank.GENERAL && promotedName.equals(promotee.username())
+                && promotedNpc.getName().equals(promotedName), "rank=" + promotee.rank() + " name=" + promotedName);
+        checkWeapon(promotedNpc, NullRank.GENERAL, "equipment.promotee.after");
+        checkChestTrim(promotedNpc, NullRank.GENERAL);
+        checkNoThorns(promotedNpc, "promotee");
+        state.append(promotee.npcId()).append('|').append(promotee.rank().name()).append('|')
+                .append(promotee.username()).append('\n');
         state.append("army|").append(army.id()).append('\n');
         Files.writeString(getDataFolder().toPath().resolve(STATE_FILE), state.toString(), StandardCharsets.UTF_8);
 
@@ -284,13 +298,15 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             int npcId = Integer.parseInt(row[0]);
             Bot bot = armies.registry().botByNpcId(npcId).orElse(null);
             NPC npc = registry.getById(npcId);
-            check("restart.npc.restored." + row[1], bot != null && npc != null && bot.rank().name().equals(row[1])
+            String tag = row[1] + ".npc" + row[0];
+            check("restart.npc.restored." + tag, bot != null && npc != null && bot.rank().name().equals(row[1])
                     && bot.username().equals(row[2]), "npcId=" + npcId + " user=" + row[2]);
             long copies = countNpcsNamed(registry, row[2]);
-            check("restart.npc.no-duplicate." + row[1], copies == 1, "copies=" + copies);
+            check("restart.npc.no-duplicate." + tag, copies == 1, "copies=" + copies);
             if (npc != null) {
                 checkChestTrim(npc, NullRank.valueOf(row[1]));
-                check("restart.npc.spawned." + row[1], npc.isSpawned(), "spawned after restart; entity="
+                checkWeapon(npc, NullRank.valueOf(row[1]), "restart.equipment." + tag);
+                check("restart.npc.spawned." + tag, npc.isSpawned(), "spawned after restart; entity="
                         + (npc.getEntity() == null ? "null" : npc.getEntity().getType() + " at "
                         + npc.getEntity().getLocation().getBlockX() + "," + npc.getEntity().getLocation().getBlockY()
                         + "," + npc.getEntity().getLocation().getBlockZ()) + "; stored=" + npc.getStoredLocation());
@@ -571,6 +587,54 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 && trim.getMaterial().getKey().getKey().equals(expectedMaterial)
                 && trim.getPattern().getKey().getKey().equals(ArmorTrimSpec.PATTERN.toLowerCase());
         check("equipment.chest-trim." + rank.name(), ok, "expected netherite armor, trim " + expectedMaterial + "/flow");
+    }
+
+    /** One expected item: its material and enchantment levels by key. */
+    private record ExpectedItem(Material material, Map<String, Integer> levels) {
+    }
+
+    /**
+     * Checks the real NPC hand items against the expected rank loadout. The expectations are written out here,
+     * independently of {@link WeaponPolicy}, so a wrong policy value is caught by this live check.
+     */
+    private void checkWeapon(NPC npc, NullRank rank, String idPrefix) {
+        ExpectedItem hand;
+        switch (rank) {
+            case SOLDIER -> hand = new ExpectedItem(Material.NETHERITE_SWORD, Map.of("sharpness", 3));
+            case GENERAL -> hand = new ExpectedItem(Material.NETHERITE_SWORD,
+                    Map.of("sharpness", 5, "fire_aspect", 2, "sweeping_edge", 3));
+            case COMMANDER -> hand = new ExpectedItem(Material.NETHERITE_AXE, Map.of("sharpness", 5));
+            default -> hand = new ExpectedItem(Material.NETHERITE_SWORD,
+                    Map.of("sharpness", 5, "fire_aspect", 2, "sweeping_edge", 3));
+        }
+        ExpectedItem shield = new ExpectedItem(Material.SHIELD,
+                rank == NullRank.SOLDIER ? Map.of("unbreaking", 2) : Map.of("unbreaking", 3));
+        Equipment equipment = npc.getOrAddTrait(Equipment.class);
+        ItemStack handItem = equipment.get(Equipment.EquipmentSlot.HAND);
+        ItemStack offItem = equipment.get(Equipment.EquipmentSlot.OFF_HAND);
+        StringBuilder problems = new StringBuilder();
+        compareItem("hand", handItem, hand, problems);
+        compareItem("offhand", offItem, shield, problems);
+        check(idPrefix + ".weapon." + rank.name(), problems.length() == 0,
+                problems.length() == 0 ? "hand=" + handItem.getType() + " offhand=" + offItem.getType()
+                        : problems.toString());
+    }
+
+    private static void compareItem(String slot, ItemStack item, ExpectedItem expected, StringBuilder problems) {
+        if (item == null || item.getType() != expected.material()) {
+            problems.append(slot).append(" expected ").append(expected.material()).append(" got ")
+                    .append(item == null ? "empty" : item.getType().name()).append("; ");
+            return;
+        }
+        for (Map.Entry<String, Integer> want : expected.levels().entrySet()) {
+            int got = item.getEnchantments().entrySet().stream()
+                    .filter(e -> e.getKey().getKey().getKey().equals(want.getKey()))
+                    .mapToInt(Map.Entry::getValue).findFirst().orElse(0);
+            if (got != want.getValue()) {
+                problems.append(slot).append(' ').append(want.getKey()).append(" expected ").append(want.getValue())
+                        .append(" got ").append(got).append("; ");
+            }
+        }
     }
 
     private void checkNoThorns(NPC npc, String rankName) {

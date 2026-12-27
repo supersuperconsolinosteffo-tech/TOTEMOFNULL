@@ -48,8 +48,9 @@ public final class NullEquipmentManager {
                 trims.get(ArmorTrimSpec.Slot.LEGGINGS), removed));
         equipment.set(Equipment.EquipmentSlot.BOOTS, armor(Material.NETHERITE_BOOTS, EnchantmentPolicy.BOOTS,
                 trims.get(ArmorTrimSpec.Slot.BOOTS), removed));
-        equipment.set(Equipment.EquipmentSlot.HAND, combatWeapon());
-        equipment.set(Equipment.EquipmentSlot.OFF_HAND, shield());
+        WeaponPolicy.Loadout loadout = WeaponPolicy.forRank(rank);
+        equipment.set(Equipment.EquipmentSlot.HAND, fromPolicy(loadout.mainHand()));
+        equipment.set(Equipment.EquipmentSlot.OFF_HAND, fromPolicy(loadout.offHand()));
         return removed;
     }
 
@@ -58,9 +59,9 @@ public final class NullEquipmentManager {
         npc.getOrAddTrait(Equipment.class).set(Equipment.EquipmentSlot.HAND, item);
     }
 
-    /** Restores the combat weapon in the main hand. */
-    public void restoreWeapon(NPC npc) {
-        setHand(npc, combatWeapon());
+    /** Restores the rank's combat weapon in the main hand. */
+    public void restoreWeapon(NPC npc, NullRank rank) {
+        setHand(npc, combatWeapon(rank));
     }
 
     /** Non-consumed visual item: the block being placed, shown in the main hand. */
@@ -68,13 +69,24 @@ public final class NullEquipmentManager {
         return new ItemStack(blockMaterial.isItem() ? blockMaterial : Material.STONE);
     }
 
-    /** Netherite sword with the maximum compatible enchantments. */
-    public ItemStack combatWeapon() {
-        return enchanted(Material.NETHERITE_SWORD, EnchantmentPolicy.SWORD);
+    /** The main-hand weapon of the rank, from {@link WeaponPolicy}. */
+    public ItemStack combatWeapon(NullRank rank) {
+        return fromPolicy(WeaponPolicy.forRank(rank).mainHand());
     }
 
-    public ItemStack shield() {
-        return enchanted(Material.SHIELD, Map.of("unbreaking", 3, "mending", 1));
+    /** The off-hand shield of the rank, from {@link WeaponPolicy}. */
+    public ItemStack shield(NullRank rank) {
+        return fromPolicy(WeaponPolicy.forRank(rank).offHand());
+    }
+
+    private ItemStack fromPolicy(WeaponPolicy.Item item) {
+        Material material;
+        try {
+            material = Material.valueOf(item.material());
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalStateException("Unknown material in weapon policy: " + item.material(), ex);
+        }
+        return enchanted(material, item.enchantments());
     }
 
     /** Builds one armor piece with the FLOW trim and Thorns removed. */
