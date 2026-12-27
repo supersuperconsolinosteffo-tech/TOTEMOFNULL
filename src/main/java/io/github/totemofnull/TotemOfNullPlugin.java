@@ -285,22 +285,20 @@ public final class TotemOfNullPlugin extends JavaPlugin {
             getLogger().warning("Stale NULL unit " + record.username() + " (NPC " + record.npcId() + " missing); removing record.");
             return;
         }
-        // Citizens can report isSpawned() == true for an NPC whose entity does not exist yet (its chunk is not
-        // loaded). The entity itself is the reliable signal, so spawning is decided by its presence.
+        // Citizens can hand back an NPC whose entity reference is stale (its chunk is not loaded). The chunk
+        // is therefore loaded and held first, and the unit is respawned unless a valid entity is present.
         Location location = record.location() == null ? npc.getStoredLocation() : record.location().toLocation();
-        if (npc.getEntity() == null) {
-            if (location == null) {
-                getLogger().warning("NULL unit " + record.username() + " has no location; it stays despawned.");
-            } else {
-                // Without a nearby player the chunk stays unloaded. A plugin ticket keeps it loaded for the unit's life.
-                Chunk chunk = location.getWorld().getChunkAt(location.getBlockX() >> 4, location.getBlockZ() >> 4);
-                if (!chunk.isLoaded()) {
-                    chunk.load(true);
-                }
-                chunk.addPluginChunkTicket(this);
-                chunk.setForceLoaded(true);
-                getLogger().info("Chunk " + chunk.getX() + "," + chunk.getZ() + " loaded=" + chunk.isLoaded()
-                        + " forced=" + chunk.isForceLoaded());
+        if (location == null) {
+            getLogger().warning("NULL unit " + record.username() + " has no location; it stays despawned.");
+        } else {
+            Chunk chunk = location.getWorld().getChunkAt(location.getBlockX() >> 4, location.getBlockZ() >> 4);
+            if (!chunk.isLoaded()) {
+                chunk.load(true);
+            }
+            chunk.addPluginChunkTicket(this);
+            chunk.setForceLoaded(true);
+            boolean valid = npc.getEntity() != null && npc.getEntity().isValid();
+            if (!valid) {
                 if (npc.isSpawned()) {
                     npc.despawn();
                 }
@@ -311,9 +309,8 @@ public final class TotemOfNullPlugin extends JavaPlugin {
             }
         }
         getLogger().info("Restored NULL unit " + record.username() + " (NPC " + record.npcId() + ", "
-                + record.rank() + ") entity=" + (npc.getEntity() != null) + " location=" + location
-                + " chunkLoaded=" + (location != null && location.getWorld().isChunkLoaded(
-                        location.getBlockX() >> 4, location.getBlockZ() >> 4)));
+                + record.rank() + ") entity=" + (npc.getEntity() != null && npc.getEntity().isValid())
+                + " location=" + location);
         if (!npc.getName().equals(record.username())) {
             npc.setName(record.username());
         }
