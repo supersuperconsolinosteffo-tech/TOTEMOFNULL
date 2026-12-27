@@ -5,3 +5,18 @@ target/
 server-deps/
 server/
 smoke-artifacts/
+
+# Generated functional-test and CI outputs
+server-functional/
+functional-results.txt
+functional-summary.txt
+ft-phase*.txt
+ft-log-phase*.txt
+ft-javac.log
+unit-test-summary.txt
+unit-summary-line.txt
+functional-line.txt
+functional-check.txt
+unit-summary-line.txt
+build.log
+target/

@@ -18,6 +18,7 @@ import net.citizensnpcs.api.npc.NPC;
 import net.citizensnpcs.api.npc.NPCRegistry;
 import net.citizensnpcs.api.trait.trait.Equipment;
 import org.bukkit.Bukkit;
+import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -25,6 +26,11 @@ import org.bukkit.entity.Arrow;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Zombie;
+import org.bukkit.damage.DamageSource;
+import org.bukkit.damage.DamageType;
+import org.bukkit.scheduler.BukkitRunnable;
+import io.github.totemofnull.core.ChunkTicketManager;
+import java.util.function.BooleanSupplier;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ArmorMeta;
 import org.bukkit.inventory.meta.trim.ArmorTrim;
@@ -60,8 +66,16 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     private static final String STATE_FILE = "state.txt";
     private static final String PHASE_FILE = "phase";
 
+    private static final UUID LEADER_B = UUID.fromString("00000000-0000-0000-0000-00000000b0b0");
+    private static final UUID LEADER_C = UUID.fromString("00000000-0000-0000-0000-00000000c0c0");
+    private static final UUID LEADER_D = UUID.fromString("00000000-0000-0000-0000-00000000d0d0");
+
     private int phase;
     private int failures;
+    private int checks;
+    private boolean finished;
+    private List<Bot> phaseOneArmyBots = new ArrayList<>();
+    private Location phaseBase;
     private TotemOfNullPlugin host;
     /** Last damage event seen at MONITOR priority (after TotemOfNull's listeners), for diagnostics. */
     private volatile String lastDamageEvent = "none";
@@ -98,16 +112,35 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     private void runPhase() {
         try {
             switch (phase) {
-                case 1 -> phaseCreate();
+                case 1 -> {
+                    phaseCreate();
+                    Army armyB = phaseIsolationPhaseOne();
+                    phaseChunkMovement(armyB, this::finishSuite);
+                    return;
+                }
                 case 2 -> phaseRestoredAndVoidLink();
                 case 3 -> phaseVoidLinkPersisted();
+                case 4 -> {
+                    phaseHostilityOff();
+                    finishSuite();
+                    return;
+                }
                 default -> check("phase.known", false, "unknown phase " + phase);
             }
         } catch (RuntimeException | IOException ex) {
             check("phase." + phase + ".unexpected-exception", false, ex.toString());
             getLogger().severe(ex.toString());
         }
-        getLogger().info("FT_SUITE_COMPLETE phase=" + phase + " failures=" + failures);
+        finishSuite();
+    }
+
+    /** Prints the completion line that the script checks, then stops the server. Runs once per phase. */
+    private void finishSuite() {
+        if (finished) {
+            return;
+        }
+        finished = true;
+        getLogger().info("FT_SUITE_COMPLETE phase=" + phase + " failures=" + failures + " checks=" + checks);
         Bukkit.getScheduler().runTaskLater(this, () -> Bukkit.getServer().shutdown(), 20L);
     }
 
@@ -123,6 +156,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         NullNameGenerator names = new NullNameGenerator(new Random(7L), settings.apexLength);
         World world = Bukkit.getWorlds().get(0);
         Location base = world.getSpawnLocation().clone().add(0.5, 0, 0.5);
+        phaseBase = base;
 
         NullRank[] ranks = {NullRank.SOLDIER, NullRank.GENERAL, NullRank.COMMANDER};
         List<Bot> bots = new ArrayList<>();
@@ -153,6 +187,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         state.append("army|").append(army.id()).append('\n');
         Files.writeString(getDataFolder().toPath().resolve(STATE_FILE), state.toString(), StandardCharsets.UTF_8);
 
+        phaseOneArmyBots = bots;
         phaseFriendlyFire(bots, base);
         phaseTotemIdentity(armies, army, settings);
 
@@ -292,6 +327,216 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         check("void-link.persisted.no-orphan-npcs", leftovers == 0, "orphaned NPCs: " + leftovers);
     }
 
+    // ---------------------------------------------------------------- isolation (phases 1 and 4)
+
+    /** Phase 1 (hostility enabled): a second army with its own leader, checked against army A. */
+    private Army phaseIsolationPhaseOne() {
+        ArmyManager armies = host.armies();
+        Army armyB = armies.getOrCreateArmy(LEADER_B);
+        Location base = phaseBase;
+        List<Bot> bUnits = List.of(
+                makeUnit(armies, armyB, NullRank.SOLDIER, base.clone().add(0, 0, -6)),
+                makeUnit(armies, armyB, NullRank.GENERAL, base.clone().add(2, 0, -6)));
+        phaseIsolation(true, phaseOneArmyBots, bUnits, base);
+        check("isolation.army-b.separate-army", !armyB.id().equals(armies.armyOfLeader(LEADER).orElseThrow().id()),
+                "army B id " + armyB.id());
+        notTested("isolation.leader-protection", "needs a connected Player leader; NPC leaders are not Player leaders"
+                + " for Bukkit.getPlayer; the rule is covered by ArmyIsolationTest only");
+        notTested("combat.target-selection.live", "CombatManager.engage needs Bukkit.getPlayer(leader); no player client"
+                + " in this harness");
+        return armyB;
+    }
+
+    /** Phase 4 (hostility disabled, config set by the script before this phase): fresh armies C and D. */
+    private void phaseHostilityOff() {
+        ArmyManager armies = host.armies();
+        Army c = armies.getOrCreateArmy(LEADER_C);
+        Army d = armies.getOrCreateArmy(LEADER_D);
+        Location base = Bukkit.getWorlds().get(0).getSpawnLocation().clone().add(0.5, 0, 0.5);
+        List<Bot> cUnits = List.of(
+                makeUnit(armies, c, NullRank.SOLDIER, base.clone().add(0, 0, -12)),
+                makeUnit(armies, c, NullRank.GENERAL, base.clone().add(2, 0, -12)),
+                makeUnit(armies, c, NullRank.COMMANDER, base.clone().add(4, 0, -12)));
+        List<Bot> dUnits = List.of(
+                makeUnit(armies, d, NullRank.SOLDIER, base.clone().add(0, 0, -18)),
+                makeUnit(armies, d, NullRank.GENERAL, base.clone().add(2, 0, -18)));
+        phaseIsolation(false, cUnits, dUnits, base);
+    }
+
+    /**
+     * Damage and target outcomes between armies A and B. Every damage goes through Bukkit's damage pipeline with
+     * the real attacker entity, so TotemOfNull's listener decides whether it is cancelled.
+     */
+    private void phaseIsolation(boolean hostile, List<Bot> a, List<Bot> b, Location base) {
+        ArmyManager armies = host.armies();
+        String mode = hostile ? "hostility-on" : "hostility-off";
+        check("isolation." + mode + ".setting", armies.settings().interArmyHostility == hostile,
+                "interArmyHostility=" + armies.settings().interArmyHostility);
+        LivingEntity a0 = living(a.get(0));
+        LivingEntity a1 = living(a.get(1));
+        LivingEntity a2 = living(a.get(2));
+        LivingEntity b0 = living(b.get(0));
+        LivingEntity b1 = living(b.get(1));
+
+        double d = damageDelta(a0, a1, 4.0);
+        check("isolation." + mode + ".same-army-melee.blocked", d == 0, "delta=" + d);
+
+        d = arrowDelta(a0, a1);
+        check("isolation." + mode + ".same-army-projectile.blocked", d == 0, "delta=" + d);
+
+        d = damageDelta(a2, b0, 4.0);
+        check("isolation." + mode + ".cross-army-melee." + (hostile ? "damaged" : "blocked"),
+                hostile ? d > 0 : d == 0, "delta=" + d);
+
+        d = arrowDelta(a1, b1);
+        check("isolation." + mode + ".cross-army-projectile." + (hostile ? "damaged" : "blocked"),
+                hostile ? d > 0 : d == 0, "delta=" + d);
+
+        Location c1 = base.clone().add(0.5, 0, 20.5);
+        d = explosionDelta(a0, a1, c1);
+        check("isolation." + mode + ".same-army-explosion.blocked", d == 0, "delta=" + d);
+
+        Location c2 = base.clone().add(0.5, 0, 40.5);
+        d = explosionDelta(a2, b1, c2);
+        check("isolation." + mode + ".cross-army-explosion." + (hostile ? "damaged" : "blocked"),
+                hostile ? d > 0 : d == 0, "delta=" + d);
+
+        // Control: a hostile zombie is not a NULL entity and always damages a unit.
+        Zombie zombie = base.getWorld().spawn(base.clone().add(0.5, 0, -24.5), Zombie.class);
+        zombie.setAI(false);
+        d = damageDelta(a2, zombie, 4.0);
+        check("isolation." + mode + ".hostile-zombie.damages-unit", d > 0, "delta=" + d);
+        zombie.remove();
+    }
+
+    private LivingEntity living(Bot bot) {
+        NPC npc = CitizensAPI.getNPCRegistry().getById(bot.npcId());
+        if (npc == null || npc.getEntity() == null) {
+            throw new IllegalStateException("unit " + bot.username() + " has no spawned entity");
+        }
+        return (LivingEntity) npc.getEntity();
+    }
+
+    /** Melee-style hit with the attacker as damager. Returns health lost by the victim. */
+    private double damageDelta(LivingEntity victim, Entity attacker, double amount) {
+        victim.setNoDamageTicks(0);
+        double before = victim.getHealth();
+        victim.damage(amount, attacker);
+        return before - victim.getHealth();
+    }
+
+    /** Arrow shot by {@code shooter}, resolved through the projectile shooter like a real arrow hit. */
+    private double arrowDelta(LivingEntity victim, LivingEntity shooter) {
+        Arrow arrow = victim.getWorld().spawn(victim.getLocation().add(0, 1.5, 3), Arrow.class);
+        arrow.setShooter(shooter);
+        DamageSource source = DamageSource.builder(DamageType.ARROW)
+                .withDirectEntity(arrow).withCausingEntity(shooter).build();
+        victim.setNoDamageTicks(0);
+        double before = victim.getHealth();
+        victim.damage(4.0, source);
+        double delta = before - victim.getHealth();
+        arrow.remove();
+        return delta;
+    }
+
+    /** Explosion sourced by {@code source} next to {@code victim}. Returns health lost by the victim. */
+    private double explosionDelta(LivingEntity victim, LivingEntity source, Location center) {
+        teleport(victim, center);
+        teleport(source, center.clone().add(2, 0, 0));
+        victim.setNoDamageTicks(0);
+        double before = victim.getHealth();
+        center.getWorld().createExplosion(center, 1.0f, false, false, source);
+        return before - victim.getHealth();
+    }
+
+    private static void teleport(Entity entity, Location to) {
+        to.getChunk().load(true);
+        entity.teleport(to);
+    }
+
+    private Bot makeUnit(ArmyManager armies, Army army, NullRank rank, Location spot) {
+        NullNPCFactory factory = new NullNPCFactory(armies.equipment(), new NullSkinManager(armies.settings()), getLogger());
+        NullNameGenerator names = new NullNameGenerator(new Random(System.nanoTime()), armies.settings().apexLength);
+        String name = names.generateUnique(rank, armies.registry().takenUsernames());
+        NPC npc = factory.create(name, rank, false, spot);
+        return armies.registry().addBot(army, UUID.randomUUID(), npc.getId(), rank, name, BotState.FOLLOW);
+    }
+
+    // ---------------------------------------------------------------- chunk tickets (phase 1)
+
+    /**
+     * A unit is spawned in chunk (18,0), moved by teleport to chunk (20,0), then its army is deleted. Tickets are
+     * checked on the server's chunks after each step. Steps wait on the plugin's own refresh, with a bounded timeout.
+     */
+    private void phaseChunkMovement(Army armyB, Runnable done) {
+        ArmyManager armies = host.armies();
+        TotemOfNullPlugin tn = host;
+        World world = phaseBase.getWorld();
+        Location spot = new Location(world, 300.5, phaseBase.getY(), 0.5);
+        spot.getChunk().load(true);
+        Bot mover = makeUnit(armies, armyB, NullRank.SOLDIER, spot);
+        NPC npc = CitizensAPI.getNPCRegistry().getById(mover.npcId());
+        waitTicks(() -> tn.tickets().holds(mover.id()), 100, () -> {
+            ChunkTicketManager.ChunkKey first = tn.tickets().chunkOf(mover.id());
+            check("chunk.ticket.held-at-spawn-chunk", first != null && first.x() == 18 && first.z() == 0,
+                    "held=" + first);
+            Chunk c18 = world.getChunkAt(18, 0);
+            check("chunk.spawn-chunk.force-loaded", c18.isLoaded() && c18.isForceLoaded() && hasPluginTicket(c18),
+                    "forceLoaded=" + c18.isForceLoaded() + " pluginTicket=" + hasPluginTicket(c18));
+
+            Location dest = new Location(world, 320.5, phaseBase.getY(), 0.5);
+            teleport(npc.getEntity(), dest);
+            waitTicks(() -> {
+                ChunkTicketManager.ChunkKey k = tn.tickets().chunkOf(mover.id());
+                return k != null && k.x() == 20 && k.z() == 0;
+            }, 100, () -> {
+                ChunkTicketManager.ChunkKey now = tn.tickets().chunkOf(mover.id());
+                check("chunk.ticket.moved-to-new-chunk", now != null && now.x() == 20 && now.z() == 0, "now=" + now);
+                Chunk c20 = world.getChunkAt(20, 0);
+                check("chunk.new-chunk.force-loaded", c20.isForceLoaded() && hasPluginTicket(c20),
+                        "forceLoaded=" + c20.isForceLoaded() + " pluginTicket=" + hasPluginTicket(c20));
+                Chunk old = world.getChunkAt(18, 0);
+                check("chunk.old-chunk.ticket-removed", !old.isForceLoaded() && !hasPluginTicket(old),
+                        "forceLoaded=" + old.isForceLoaded() + " pluginTicket=" + hasPluginTicket(old));
+                Chunk between = world.getChunkAt(19, 0);
+                check("chunk.untouched-chunk.no-ticket", !hasPluginTicket(between), "chunk 19 was never occupied");
+
+                armies.destroyArmy(armyB);
+                check("chunk.ticket.released-on-army-deletion",
+                        !tn.tickets().holds(mover.id()) && !hasPluginTicket(c20) && !c20.isForceLoaded(),
+                        "held=" + tn.tickets().holds(mover.id()) + " pluginTicket=" + hasPluginTicket(c20));
+                check("chunk.npc.removed-on-army-deletion",
+                        CitizensAPI.getNPCRegistry().getById(mover.npcId()) == null, "npcId=" + mover.npcId());
+                done.run();
+            });
+        });
+    }
+
+    private boolean hasPluginTicket(Chunk chunk) {
+        return chunk.getPluginChunkTickets().contains(host);
+    }
+
+    /** Runs {@code then} on the main thread once {@code condition} holds, or after {@code maxTicks}. */
+    private void waitTicks(BooleanSupplier condition, int maxTicks, Runnable then) {
+        new BukkitRunnable() {
+            private int elapsed;
+
+            @Override
+            public void run() {
+                elapsed += 2;
+                if (condition.getAsBoolean() || elapsed >= maxTicks) {
+                    cancel();
+                    try {
+                        then.run();
+                    } catch (RuntimeException ex) {
+                        check("async.unexpected-exception", false, ex.toString());
+                        finishSuite();
+                    }
+                }
+            }
+        }.runTaskTimer(this, 2L, 2L);
+    }
+
     // ---------------------------------------------------------------- helpers
 
     private List<String[]> readState() throws IOException {
@@ -343,6 +588,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     }
 
     private void check(String name, boolean ok, String detail) {
+        checks++;
         if (!ok) {
             failures++;
         }
@@ -350,6 +596,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     }
 
     private void notTested(String name, String reason) {
+        checks++;
         getLogger().info("FT|" + phase + "|" + name + "|NOT_TESTED|" + reason);
     }
 }

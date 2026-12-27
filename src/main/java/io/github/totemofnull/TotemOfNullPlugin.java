@@ -97,7 +97,7 @@ public final class TotemOfNullPlugin extends JavaPlugin {
         armies.onBotSpawned(bot -> {
             NPC npc = armies.npc(bot);
             if (npc != null) {
-                tickets.acquire(bot.id(), npc.getStoredLocation());
+                tickets.acquire(bot.id(), currentLocation(npc));
             }
         });
         armies.onBotRemoved(builds::onBotRemoved);
@@ -124,6 +124,7 @@ public final class TotemOfNullPlugin extends JavaPlugin {
         // Movement and combat run on separate short intervals; construction runs more frequently.
         tasks.add(Bukkit.getScheduler().runTaskTimer(this, armies::tickMovement, 10L, 10L));
         tasks.add(Bukkit.getScheduler().runTaskTimer(this, combat::tick, 5L, 5L));
+        tasks.add(Bukkit.getScheduler().runTaskTimer(this, this::refreshChunkTickets, 5L, 5L));
         tasks.add(Bukkit.getScheduler().runTaskTimer(this, builds::tick, 2L, 2L));
         if (settings.persistenceEnabled) {
             long period = settings.autosaveSeconds * 20L;
@@ -380,5 +381,43 @@ public final class TotemOfNullPlugin extends JavaPlugin {
     /** Void Link service. Null until the plugin has enabled. */
     public VoidLinkManager voidLink() {
         return voidLink;
+    }
+
+    public ChunkTicketManager tickets() {
+        return tickets;
+    }
+
+    /**
+     * Keeps each unit's chunk ticket on the chunk it actually occupies. Runs on the main thread every 5 ticks.
+     * Units without an NPC lose their ticket; the bookkeeping makes repeated calls for an unmoved unit free.
+     */
+    private void refreshChunkTickets() {
+        if (tickets == null || armies == null) {
+            return;
+        }
+        for (Army army : armies.armies()) {
+            for (Bot bot : army.bots()) {
+                NPC npc = armies.npc(bot);
+                if (npc == null) {
+                    tickets.release(bot.id());
+                    continue;
+                }
+                Location at = currentLocation(npc);
+                if (at == null) {
+                    tickets.release(bot.id());
+                } else {
+                    tickets.acquire(bot.id(), at);
+                }
+            }
+        }
+    }
+
+    /** Live entity position when the NPC is spawned and valid, otherwise its stored position. */
+    private static Location currentLocation(NPC npc) {
+        var entity = npc.getEntity();
+        if (npc.isSpawned() && entity != null && entity.isValid()) {
+            return entity.getLocation();
+        }
+        return npc.getStoredLocation();
     }
 }
