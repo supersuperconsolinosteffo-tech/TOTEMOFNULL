@@ -130,4 +130,14 @@ class BotModelTest {
         assertTrue(bot.returnFromCombat());
         assertEquals(BotState.PASSIVE, bot.state());
     }
+
+    @Test
+    void defenseFlagEndsWithCombat() {
+        Bot bot = bot(BotState.PASSIVE);
+        assertTrue(bot.transitionTo(BotState.COMBAT));
+        bot.setDefending(true);
+        assertTrue(bot.returnFromCombat());
+        assertFalse(bot.isDefending(), "a finished self-defense must not leave a defender flag behind");
+        assertEquals(BotState.PASSIVE, bot.state());
+    }
 }

@@ -8,8 +8,11 @@ import io.github.totemofnull.core.Army;
 import io.github.totemofnull.core.ArmyManager;
 import io.github.totemofnull.core.Bot;
 import io.github.totemofnull.core.BotState;
+import io.github.totemofnull.core.MovementPolicy.Owner;
+import io.github.totemofnull.core.UnitNavigator.Outcome;
 import net.citizensnpcs.api.npc.NPC;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
@@ -18,9 +21,10 @@ import org.bukkit.plugin.Plugin;
 import java.util.logging.Level;
 
 /**
- * Automatic army combat. There is no attack command: targets are assigned when the
- * leader attacks, when the leader is attacked, or when a unit is attacked. All units
- * of an army attack the same target together. Construction pauses while combat is active.
+ * Automatic army combat. There is no attack command: targets are assigned when the leader attacks, when the leader
+ * is attacked, or when a unit is attacked. Offensive engagement brings the whole army in; a directly attacked PASSIVE
+ * unit defends only itself. All combat navigation goes through {@link io.github.totemofnull.core.UnitNavigator}
+ * under the COMBAT owner.
  *
  * Damage model: a Netherite sword (base 8) with Sharpness V (+3.0, i.e. 0.5 * 5 + 0.5),
  * giving 11.0 per hit with a 1-second attack cooldown. Attacks are applied through
@@ -31,7 +35,11 @@ public final class CombatManager {
     public static final double DAMAGE = 11.0;
     public static final double REACH = 2.8;
     public static final long ATTACK_COOLDOWN_TICKS = 20L;
+    /** Ticks between combat passes (the combat task interval). */
+    static final int COMBAT_TICK_INTERVAL = 5;
     private static final long PROJECTILE_MAX_AGE_TICKS = 20L * 60;
+
+    private enum Strike { CONTINUE, DISENGAGE }
 
     private final Plugin plugin;
     private final PluginSettings settings;
@@ -47,16 +55,18 @@ public final class CombatManager {
     }
 
     /**
-     * Assigns {@code attacker} as the army's target if it is valid.
+     * Offensive engagement: the army attacks {@code attacker} when the leader attacks it or is attacked by it.
      *
      * @return true when the army is (now) engaged with the attacker
      */
     public boolean engage(Army army, Entity attacker, String reason) {
-        if (!settings.combatEnabled || army.mode() == BotState.PASSIVE) {
+        if (!settings.combatEnabled) {
             return false;
         }
         Player leader = Bukkit.getPlayer(army.leader());
-        if (leader == null || !(attacker instanceof LivingEntity living) || attacker.getUniqueId().equals(leader.getUniqueId())) {
+        if (leader == null || !(attacker instanceof LivingEntity living)
+                || attacker.getUniqueId().equals(leader.getUniqueId())
+                || living.getWorld() != leader.getWorld()) {
             return false;
         }
         double distance = living.getLocation().distance(leader.getLocation());
@@ -67,6 +77,9 @@ public final class CombatManager {
         if (verdict != Verdict.VALID) {
             return false;
         }
+        if (!EngagementRules.mayEngageOffensively(army.mode(), insideGuardArea(army, living))) {
+            return false;
+        }
         if (living.getUniqueId().equals(army.target())) {
             return true;
         }
@@ -74,16 +87,58 @@ public final class CombatManager {
         if (settings.pauseOnCombat) {
             build.pauseForCombat(army);
         }
+        long now = Bukkit.getCurrentTick();
         for (Bot bot : army.bots()) {
             if (bot.transitionTo(BotState.COMBAT)) {
                 bot.setCombatTarget(living.getUniqueId());
-                NPC npc = armies.npc(bot);
-                if (npc != null && npc.isSpawned()) {
-                    npc.getNavigator().cancelNavigation();
-                }
+                bot.setDefending(false);
+                bot.setCombatStartTick(now);
+                armies.navigator().release(bot.id(), armies.npc(bot));
             }
         }
         plugin.getLogger().log(Level.FINE, "Army {0} engaged {1}: {2}", new Object[]{army.id(), attacker.getName(), reason});
+        return true;
+    }
+
+    /**
+     * A unit was attacked. The policy depends on the unit's configured mode: a PASSIVE unit defends only itself,
+     * every other mode brings the army in through {@link #engage}.
+     */
+    public boolean onUnitAttacked(Army army, Bot bot, Entity attacker, String reason) {
+        if (EngagementRules.onUnitAttacked(bot.mode()) == EngagementRules.Response.ASSIST_ARMY) {
+            return engage(army, attacker, reason);
+        }
+        return defendSelf(army, bot, attacker, reason);
+    }
+
+    /** Self-defense: only this unit fights its attacker, and only until the attacker or the engagement ends. */
+    private boolean defendSelf(Army army, Bot bot, Entity attacker, String reason) {
+        if (!settings.combatEnabled || bot.state() == BotState.DEAD) {
+            return false;
+        }
+        if (!(attacker instanceof LivingEntity living)) {
+            return false;
+        }
+        Player leader = Bukkit.getPlayer(army.leader());
+        if (leader == null || living.getWorld() != leader.getWorld()
+                || living.getUniqueId().equals(leader.getUniqueId())) {
+            return false;
+        }
+        Verdict verdict = TargetValidator.validate(candidate(army, living, leader, false), settings.disengageRange);
+        if (verdict != Verdict.VALID) {
+            return false;
+        }
+        if (bot.state() == BotState.COMBAT) {
+            return true;
+        }
+        if (!bot.transitionTo(BotState.COMBAT)) {
+            return false;
+        }
+        bot.setDefending(true);
+        bot.setCombatTarget(living.getUniqueId());
+        bot.setCombatStartTick(Bukkit.getCurrentTick());
+        plugin.getLogger().log(Level.FINE, "Unit {0} defends itself against {1}: {2}",
+                new Object[]{bot.username(), attacker.getName(), reason});
         return true;
     }
 
@@ -102,7 +157,7 @@ public final class CombatManager {
                     release(army);
                 } else {
                     Verdict verdict = TargetValidator.validate(candidate(army, target, leader, false), settings.disengageRange);
-                    if (verdict != Verdict.VALID || army.mode() == BotState.PASSIVE) {
+                    if (verdict != Verdict.VALID || army.mode() == BotState.PASSIVE || !pursuitAllowed(army, target)) {
                         release(army);
                     } else {
                         attackRound(army, target, now);
@@ -111,21 +166,18 @@ public final class CombatManager {
             } else {
                 releaseStaleCombatants(army);
             }
+            defenseRound(army, leader, now);
         }
         projectiles.prune(now, PROJECTILE_MAX_AGE_TICKS);
     }
 
-    /** Clears the target and returns every combatant to its previous activity. */
+    /** Clears the army target and returns every combatant, army-wide or defensive, to its resume activity. */
     public void release(Army army) {
         boolean wasEngaged = army.target() != null;
         army.setTarget(null);
         for (Bot bot : army.bots()) {
             if (bot.state() == BotState.COMBAT) {
-                NPC npc = armies.npc(bot);
-                if (npc != null && npc.isSpawned()) {
-                    npc.getNavigator().cancelNavigation();
-                }
-                bot.returnFromCombat();
+                disengage(bot);
             }
         }
         if (wasEngaged) {
@@ -135,40 +187,118 @@ public final class CombatManager {
 
     private void releaseStaleCombatants(Army army) {
         for (Bot bot : army.bots()) {
-            if (bot.state() == BotState.COMBAT) {
-                bot.returnFromCombat();
+            if (bot.state() == BotState.COMBAT && !bot.isDefending()) {
+                disengage(bot);
             }
         }
     }
 
+    /** Ends one unit's combat: its path is cancelled and its resume activity is restored. */
+    private void disengage(Bot bot) {
+        armies.navigator().release(bot.id(), armies.npc(bot));
+        bot.setDefending(false);
+        bot.returnFromCombat();
+    }
+
     private void attackRound(Army army, LivingEntity target, long now) {
         for (Bot bot : army.bots()) {
-            if (bot.state() != BotState.COMBAT) {
+            if (bot.state() != BotState.COMBAT || bot.isDefending()) {
                 continue;
             }
-            NPC npc = armies.npc(bot);
-            if (npc == null || !npc.isSpawned() || npc.getEntity() == null) {
-                continue;
-            }
-            Entity self = npc.getEntity();
-            if (self.getWorld() != target.getWorld()) {
-                continue;
-            }
-            if (self.getLocation().distance(target.getLocation()) > REACH) {
-                if (!npc.getNavigator().isNavigating()) {
-                    npc.getNavigator().setTarget(target, false);
-                }
-                continue;
-            }
-            npc.getNavigator().cancelNavigation();
-            if (now - bot.lastAttackTick() >= ATTACK_COOLDOWN_TICKS) {
-                if (self instanceof LivingEntity living) {
-                    living.swingMainHand();
-                }
-                target.damage(DAMAGE, self);
-                bot.setLastAttackTick(now);
+            if (strike(bot, target, now) == Strike.DISENGAGE) {
+                disengage(bot);
             }
         }
+    }
+
+    /** Self-defense passes: a defender ends when its attacker is gone, out of range, or the engagement is too long. */
+    private void defenseRound(Army army, Player leader, long now) {
+        for (Bot bot : army.bots()) {
+            if (bot.state() != BotState.COMBAT || !bot.isDefending()) {
+                continue;
+            }
+            Entity raw = bot.combatTarget() == null ? null : Bukkit.getEntity(bot.combatTarget());
+            if (!(raw instanceof LivingEntity target)) {
+                disengage(bot);
+                continue;
+            }
+            if (EngagementRules.defenseExpired(bot.combatStartTick(), now, EngagementRules.DEFENSE_MAX_TICKS)) {
+                disengage(bot);
+                continue;
+            }
+            Verdict verdict = TargetValidator.validate(candidate(army, target, leader, false), settings.disengageRange);
+            if (verdict != Verdict.VALID) {
+                disengage(bot);
+                continue;
+            }
+            if (strike(bot, target, now) == Strike.DISENGAGE) {
+                disengage(bot);
+            }
+        }
+    }
+
+    /**
+     * One combat pass for a unit: close in through the navigator, and swing when in reach and off cooldown.
+     * DISENGAGE means the unit cannot reach the target, or has no NPC left to fight with.
+     */
+    private Strike strike(Bot bot, LivingEntity target, long now) {
+        NPC npc = armies.npc(bot);
+        if (npc == null || !npc.isSpawned() || npc.getEntity() == null) {
+            return Strike.DISENGAGE;
+        }
+        Entity self = npc.getEntity();
+        if (self.getWorld() != target.getWorld()) {
+            return Strike.DISENGAGE;
+        }
+        Outcome outcome = armies.navigator().driveEntity(bot, npc, Owner.COMBAT, target, REACH, COMBAT_TICK_INTERVAL);
+        if (outcome == Outcome.FAILED) {
+            return Strike.DISENGAGE;
+        }
+        if (outcome != Outcome.ARRIVED) {
+            return Strike.CONTINUE;
+        }
+        if (now - bot.lastAttackTick() >= ATTACK_COOLDOWN_TICKS) {
+            if (self instanceof LivingEntity living) {
+                living.swingMainHand();
+            }
+            target.damage(DAMAGE, self);
+            bot.setLastAttackTick(now);
+        }
+        return Strike.CONTINUE;
+    }
+
+    /** A guard may only pursue a target that stays near its area. Other modes are not limited here. */
+    private boolean pursuitAllowed(Army army, LivingEntity target) {
+        if (army.mode() != BotState.GUARD) {
+            return true;
+        }
+        Location anchor = guardAnchor(army);
+        if (anchor == null || anchor.getWorld() != target.getWorld()) {
+            return false;
+        }
+        return EngagementRules.pursuitAllowed(BotState.GUARD, target.getLocation().distance(anchor), settings.guardRadius);
+    }
+
+    /** True when the target is inside the guard area, or when the army is not guarding. */
+    private boolean insideGuardArea(Army army, Entity target) {
+        if (army.mode() != BotState.GUARD) {
+            return true;
+        }
+        Location anchor = guardAnchor(army);
+        if (anchor == null || anchor.getWorld() != target.getWorld()) {
+            return false;
+        }
+        return EngagementRules.insideGuardArea(target.getLocation().distance(anchor), settings.guardRadius);
+    }
+
+    /** The guard point, or the leader's position when the guard point is missing or unloaded. */
+    private Location guardAnchor(Army army) {
+        Location guard = armies.usableGuardPoint(army);
+        if (guard != null) {
+            return guard;
+        }
+        Player leader = Bukkit.getPlayer(army.leader());
+        return leader == null ? null : leader.getLocation();
     }
 
     /**

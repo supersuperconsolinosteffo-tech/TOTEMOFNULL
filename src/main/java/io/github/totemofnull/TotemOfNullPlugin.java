@@ -144,6 +144,9 @@ public final class TotemOfNullPlugin extends JavaPlugin {
     public void onDisable() {
         tasks.forEach(BukkitTask::cancel);
         tasks.clear();
+        if (armies != null) {
+            armies.releaseAllNavigation();
+        }
         if (tickets != null) {
             tickets.releaseAll();
         }

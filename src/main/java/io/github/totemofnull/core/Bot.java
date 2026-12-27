@@ -30,6 +30,8 @@ public final class Bot {
     private BotState state;
     private BotState previousState;
     private UUID combatTarget;
+    private boolean defending;
+    private long combatStartTick;
     private long lastAttackTick;
     private long lastPlaceTick;
 
@@ -70,6 +72,9 @@ public final class Bot {
     public BotState state() { return state; }
     public BotState previousState() { return previousState; }
     public UUID combatTarget() { return combatTarget; }
+    /** True while the unit fights its own attacker in PASSIVE mode (self-defense, not army combat). */
+    public boolean isDefending() { return defending; }
+    public long combatStartTick() { return combatStartTick; }
     public long lastAttackTick() { return lastAttackTick; }
     public long lastPlaceTick() { return lastPlaceTick; }
 
@@ -77,6 +82,8 @@ public final class Bot {
     public void setUsername(String username) { this.username = username; }
     public void setLeaderProfile(boolean leaderProfile) { this.leaderProfile = leaderProfile; }
     public void setCombatTarget(UUID target) { this.combatTarget = target; }
+    public void setDefending(boolean defending) { this.defending = defending; }
+    public void setCombatStartTick(long tick) { this.combatStartTick = tick; }
     public void setLastAttackTick(long tick) { this.lastAttackTick = tick; }
     public void setLastPlaceTick(long tick) { this.lastPlaceTick = tick; }
 
@@ -154,6 +161,7 @@ public final class Bot {
             restore = mode;
         }
         combatTarget = null;
+        defending = false;
         state = restore;
         previousState = null;
         return true;
@@ -163,6 +171,7 @@ public final class Bot {
     public void markDead() {
         state = BotState.DEAD;
         combatTarget = null;
+        defending = false;
         previousState = null;
     }
 }

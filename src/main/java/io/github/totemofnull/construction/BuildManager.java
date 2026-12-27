@@ -5,6 +5,7 @@ import io.github.totemofnull.core.Army;
 import io.github.totemofnull.core.ArmyManager;
 import io.github.totemofnull.core.Bot;
 import io.github.totemofnull.core.BotState;
+import io.github.totemofnull.core.MovementPolicy;
 import io.github.totemofnull.npc.NullEquipmentManager;
 import io.github.totemofnull.util.LocationUtils;
 import net.citizensnpcs.api.npc.NPC;
@@ -37,6 +38,8 @@ public final class BuildManager {
     private static final double REACH = 4.5;
     private static final int STUCK_TICKS_BEFORE_RECOVERY = 60;
     private static final int MAX_REPATHS = 3;
+    /** Ticks between construction passes (the build task interval). */
+    private static final int BUILD_TICK_INTERVAL = 2;
     private static final double TELEPORT_FAR_DISTANCE = 30.0;
 
     private final Plugin plugin;
@@ -252,7 +255,7 @@ public final class BuildManager {
             return budget;
         }
         session.resetProgress(bot.id());
-        npc.getNavigator().cancelNavigation();
+        armies.navigator().release(bot.id(), npc);
         if (now - bot.lastPlaceTick() < cooldown) {
             return budget;
         }
@@ -284,9 +287,9 @@ public final class BuildManager {
             recover(session, bot, npc, task, approach);
             return;
         }
-        if (!npc.getNavigator().isNavigating()) {
-            npc.getNavigator().setTarget(approach);
-        }
+        // The builder approaches through the navigation owner; BUILD is the owner of this path.
+        armies.navigator().drive(bot, npc, MovementPolicy.Owner.BUILD, attempt -> approach, REACH - 0.5,
+                BUILD_TICK_INTERVAL);
     }
 
     /** Recovery ladder: repath, then a short collision-safe tactical teleport, then give up on the task. */
@@ -301,17 +304,16 @@ public final class BuildManager {
                 playTeleportEffects(self.getLocation());
                 self.teleport(spot);
                 playTeleportEffects(spot);
-                npc.getNavigator().cancelNavigation();
+                armies.navigator().release(bot.id(), npc);
                 return;
             }
         }
         int attempts = session.incrementRepaths(bot.id());
-        npc.getNavigator().cancelNavigation();
+        armies.navigator().release(bot.id(), npc);
         if (attempts > MAX_REPATHS) {
             failTask(session, bot, task);
             return;
         }
-        npc.getNavigator().setTarget(approach);
     }
 
     private void failTask(BuildSession session, Bot bot, BuildTaskQueue.Task task) {

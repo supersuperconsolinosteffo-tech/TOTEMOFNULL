@@ -22,6 +22,7 @@ import java.util.Optional;
 import java.util.Random;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.IntFunction;
 import java.util.logging.Logger;
 
 /**
@@ -30,11 +31,17 @@ import java.util.logging.Logger;
  */
 public final class ArmyManager {
 
-    private static final double TELEPORT_DISTANCE = 40.0;
-    private static final double REGROUP_ARRIVAL = 2.5;
+    /** Ticks between movement passes. Movement is the owner of FOLLOW, GUARD and REGROUP navigation. */
+    static final int MOVEMENT_TICK_INTERVAL = 10;
+    /** A follower is arrived when it is this close to its ring spot; it then stops and holds. */
+    static final double FOLLOW_ARRIVAL = 2.0;
+    static final double REGROUP_ARRIVAL = 2.5;
+    /** Spacing of guards around the guard point. Capped by the guard radius. */
+    static final double GUARD_SPACING = 2.5;
 
     private final PluginSettings settings;
     private final ArmyRegistry registry = new ArmyRegistry();
+    private final UnitNavigator navigator;
     private final NullNPCFactory npcFactory;
     private final NullEquipmentManager equipment;
     private final NullPromotionManager promotion;
@@ -53,9 +60,12 @@ public final class ArmyManager {
         this.names = new NullNameGenerator(new Random(), settings.apexLength);
         this.promotion = new NullPromotionManager(names, equipment, settings.apexEnabled);
         this.log = log;
+        this.navigator = new UnitNavigator(log);
     }
 
     public ArmyRegistry registry() { return registry; }
+    /** The only path to Citizens navigation. Combat and construction controllers drive units through it. */
+    public UnitNavigator navigator() { return navigator; }
     public PluginSettings settings() { return settings; }
     public NullEquipmentManager equipment() { return equipment; }
 
@@ -159,11 +169,9 @@ public final class ArmyManager {
             }
         }
         for (Bot bot : army.bots()) {
+            // A mode change cancels any path the unit has, whatever its previous owner was.
+            navigator.release(bot.id(), npc(bot));
             bot.setMode(mode);
-            NPC npc = npc(bot);
-            if (mode == BotState.PASSIVE && npc != null && npc.isSpawned()) {
-                npc.getNavigator().cancelNavigation();
-            }
         }
     }
 
@@ -197,6 +205,7 @@ public final class ArmyManager {
         List<Bot> bots = new ArrayList<>(army.bots());
         for (Bot bot : bots) {
             NPC npc = npc(bot);
+            navigator.release(bot.id(), npc);
             if (npc != null) {
                 npc.destroy();
             }
@@ -210,69 +219,85 @@ public final class ArmyManager {
 
     /** Removes a single bot after its NPC died. */
     public void removeDeadBot(Bot bot) {
+        navigator.release(bot.id(), npc(bot));
         bot.markDead();
         botRemovedHooks.forEach(h -> h.accept(bot));
         registry.removeBot(bot);
     }
 
     /**
-     * Movement owner for idle and regrouping units. Called on a short fixed interval.
-     * COMBAT, BUILD and BUILD_PAUSED units are not moved here; their own controllers own navigation.
-     * PASSIVE units hold position and are not moved.
+     * Movement owner for FOLLOW, GUARD and REGROUP units. Called every {@link #MOVEMENT_TICK_INTERVAL} ticks.
+     * COMBAT and BUILD navigation belongs to their own controllers and is not touched here. PASSIVE units and units
+     * whose leader is offline hold position: their movement path is released.
      */
     public void tickMovement() {
         for (Army army : registry.armies()) {
             Player leader = Bukkit.getPlayer(army.leader());
             if (leader == null || !leader.isOnline()) {
+                for (Bot bot : army.bots()) {
+                    navigator.releaseOwnedBy(bot.id(), npc(bot), MovementPolicy.Owner.MOVEMENT);
+                }
                 continue;
             }
-            List<Bot> movers = new ArrayList<>();
-            for (Bot bot : army.bots()) {
-                BotState s = bot.state();
-                boolean idleMover = (s == BotState.FOLLOW || s == BotState.GUARD) && bot.mode() == s;
-                if (s == BotState.REGROUP || idleMover) {
-                    movers.add(bot);
-                }
-            }
             int count = Math.max(1, army.size());
-            for (Bot bot : movers) {
-                moveBot(army, bot, leader, count);
+            for (Bot bot : army.bots()) {
+                if (MovementPolicy.ownerOf(bot.state()) == MovementPolicy.Owner.MOVEMENT) {
+                    moveBot(army, bot, leader, indexOf(army, bot), count);
+                } else {
+                    navigator.releaseOwnedBy(bot.id(), npc(bot), MovementPolicy.Owner.MOVEMENT);
+                }
             }
         }
     }
 
-    private void moveBot(Army army, Bot bot, Player leader, int count) {
+    /**
+     * One movement pass for a unit. The unit is driven toward its ring spot around the anchor. A REGROUP unit that
+     * arrives returns to its configured mode. There is no teleport in this path.
+     */
+    private void moveBot(Army army, Bot bot, Player leader, int index, int count) {
         NPC npc = npc(bot);
-        if (npc == null || !npc.isSpawned() || npc.getEntity() == null) {
+        if (npc == null) {
+            // The NPC was removed outside the plugin: drop the unit's movement state so nothing leaks.
+            navigator.release(bot.id(), null);
             return;
         }
-        Entity entity = npc.getEntity();
-        int index = indexOf(army, bot);
-        Location leaderLoc = leader.getLocation();
+        boolean regroup = bot.state() == BotState.REGROUP;
+        boolean guard = !regroup && bot.state() == BotState.GUARD;
         Location anchor;
-        double spacing;
-        if (bot.state() == BotState.GUARD && army.guardPoint() != null) {
-            anchor = army.guardPoint();
-            spacing = 2.5;
+        double radius;
+        if (guard) {
+            Location guardAnchor = usableGuardPoint(army);
+            // An invalid or unloaded guard point falls back to the leader, so the units still follow a known position.
+            anchor = guardAnchor != null ? guardAnchor : leader.getLocation();
+            radius = Math.min(GUARD_SPACING, settings.guardRadius * 0.5);
         } else {
-            anchor = leaderLoc;
-            spacing = settings.followDistance;
+            anchor = leader.getLocation();
+            radius = settings.followDistance;
         }
-        Location spot = ringPosition(anchor, index, count, spacing);
-
-        if (bot.state() == BotState.REGROUP && entity.getLocation().distance(leaderLoc) <= settings.followDistance + REGROUP_ARRIVAL) {
-            npc.getNavigator().cancelNavigation();
+        double arrival = regroup ? REGROUP_ARRIVAL : FOLLOW_ARRIVAL;
+        IntFunction<Location> goal = attempt -> ringPosition(anchor, (index + attempt) % count, count, radius);
+        UnitNavigator.Outcome outcome = navigator.drive(bot, npc, MovementPolicy.Owner.MOVEMENT, goal, arrival,
+                MOVEMENT_TICK_INTERVAL);
+        if (regroup && outcome == UnitNavigator.Outcome.ARRIVED) {
             bot.transitionTo(bot.mode());
-            return;
         }
-        if (entity.getWorld() != spot.getWorld() || entity.getLocation().distance(spot) > TELEPORT_DISTANCE) {
-            entity.teleport(spot);
-            npc.getNavigator().cancelNavigation();
-            return;
+    }
+
+    /** The army's guard point when it is in a loaded world, otherwise null. */
+    public Location usableGuardPoint(Army army) {
+        Location guard = army.guardPoint();
+        if (guard == null || guard.getWorld() == null) {
+            return null;
         }
-        double threshold = bot.state() == BotState.GUARD ? 2.0 : 2.0 + 0.5;
-        if (entity.getLocation().distance(spot) > threshold && !npc.getNavigator().isNavigating()) {
-            npc.getNavigator().setTarget(spot);
+        return guard.getWorld().isChunkLoaded(guard.getBlockX() >> 4, guard.getBlockZ() >> 4) ? guard : null;
+    }
+
+    /** Releases every unit's navigation. Called on plugin shutdown before tasks are cancelled. */
+    public void releaseAllNavigation() {
+        for (Army army : registry.armies()) {
+            for (Bot bot : army.bots()) {
+                navigator.release(bot.id(), npc(bot));
+            }
         }
     }
 

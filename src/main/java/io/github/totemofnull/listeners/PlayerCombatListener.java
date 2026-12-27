@@ -38,6 +38,6 @@ public final class PlayerCombatListener implements Listener {
                     .ifPresent(army -> combat.engage(army, attacker, "leader was attacked"));
         }
         armies.botOfEntity(victim).ifPresent(bot ->
-                armies.army(bot.armyId()).ifPresent(army -> combat.engage(army, attacker, "unit was attacked")));
+                armies.army(bot.armyId()).ifPresent(army -> combat.onUnitAttacked(army, bot, attacker, "unit was attacked")));
     }
 }
