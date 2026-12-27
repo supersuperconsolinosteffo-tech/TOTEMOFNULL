@@ -2,11 +2,12 @@
 
 A Paper plugin for Minecraft 1.21.11 that adds a Totem of Null, a Void Link mechanic, and a NULL NPC army built on Citizens.
 
-**Status: partially implemented.** The authoritative per-area status, with the evidence for each claim, is in [IMPLEMENTATION_REPORT.md](IMPLEMENTATION_REPORT.md). Status labels used everywhere: `IMPLEMENTED AND VERIFIED`, `IMPLEMENTED BUT NOT LIVE-VERIFIED`, `PARTIALLY IMPLEMENTED`, `BLOCKED`, `NOT IMPLEMENTED`.
+**Status: partially implemented.** Live-verified in CI: real-client play, leader melee assist and defense, army isolation, chunk tickets, rank equipment, commands and permissions, the real Totem resurrection path, and Void Link cleanup. Not yet done: FOLLOW/GUARD/PASSIVE/REGROUP behaviour checks, Sentinel integration, physical construction (blocked on WorldEdit/FAWE), skin visibility, and multi-army stress tests. The authoritative per-area status, with the evidence for each claim, is in [IMPLEMENTATION_REPORT.md](IMPLEMENTATION_REPORT.md). Status labels used everywhere: `IMPLEMENTED AND VERIFIED`, `IMPLEMENTED BUT NOT LIVE-VERIFIED`, `PARTIALLY IMPLEMENTED`, `BLOCKED`, `NOT IMPLEMENTED`.
 
 ## Requirements
 
 - Java 21 and Maven
+- Node.js 22 and npm (only for the functional test client in `scripts/ci/test-player`)
 - Paper 1.21.11, build 133
 - Citizens 2.0.42 (official dist, build 4200)
 - Sentinel 2.9.4 (build 534): installed on the test server; the plugin does not use it (`NOT IMPLEMENTED`)
@@ -23,7 +24,7 @@ mvn -B clean verify                 # builds target/TotemOfNull.jar and runs the
 
 ```bash
 mvn -B -q package -DskipTests
-scripts/functional-test.sh          # four server phases on one data directory (server-functional/)
+scripts/functional-test.sh          # four server phases on one data directory (server-functional/), then one live-client phase (server-live/)
 ```
 
 Outputs:
@@ -38,6 +39,7 @@ The script fails on any FAIL, a missing phase completion, or a mismatch between 
 Phases:
 
 1. Army A (3 units) and army B (2 units) with inter-army hostility on; isolation checks; a chunk-ticket movement check; army B deleted; `/null` command checks (permissions, usage, requires-army, requires-player, `give` duplicate guard, tab completion) run through the registered PluginCommand.
+5. A real client (Mineflayer, `scripts/ci/test-player`) joins as `FtLeader` in a fresh server. It runs `/null spawn` as a chat command, attacks a zombie with real attack packets, and the army assists. A hostile mob damages the leader through the damage API and the army defends. A deopped client is denied spawning. A vanilla Totem pops without activating Void Link. Moving the bound Totem between slots does not activate it. A lethal hit with the bound Totem in the off-hand fires one real resurrection event and voids the army once. The client then quits, and cleanup is checked on the server.
 2. Restart; restored units checked; Void Link of army A.
 3. Restart; the Void Link is persisted.
 4. `combat.inter-army-hostility` set to `false` in the server config; two fresh armies; isolation checks with hostility off.
@@ -56,9 +58,9 @@ Every job has an explicit timeout. No mandatory step uses `continue-on-error`.
 
 These need a player client on a disposable world and are not verified by the harness:
 
-- Commands as a player: `/null spawn`, `follow`, `guard`, `passive`, `regroup`, `promote`, `killall`, `give`, `build`.
-- Combat with a connected leader: assist and defense against hostile mobs and other armies.
-- Totem activation by real lethal damage, slot movement, and vanilla Totem rejection.
+- Commands not yet automated: `follow`, `guard`, `passive`, `regroup`, `promote`, `killall`, `build` as a connected player.
+- Combat against other armies with a connected leader, and PASSIVE behaviour.
+- Totem activation modes TOTEM_DESTROYED and ADMIN_RECALL.
 - Skins: set `skins.texture` and `skins.signature` to a valid signed texture, then check the NPCs visually.
 
 ## Commands and permissions

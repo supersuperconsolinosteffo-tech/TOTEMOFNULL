@@ -1,73 +1,109 @@
 # TotemOfNull: Implementation Report
 
-Status labels: `IMPLEMENTED AND VERIFIED` (live server evidence in CI), `IMPLEMENTED BUT NOT LIVE-VERIFIED` (code and unit tests only, or live test not yet run), `PARTIALLY IMPLEMENTED`, `BLOCKED` (with the reason), `NOT IMPLEMENTED`.
+## Status vocabulary
+
+Every subsystem is labelled with exactly one of these:
+
+- `IMPLEMENTED_AND_LIVE_VERIFIED`: the production code runs on a real Paper 1.21.11 server, driven by a real client or real Bukkit events, and the harness asserts observable server-side effects in CI.
+- `IMPLEMENTED_AND_UNIT_TESTED`: the logic exists and has JUnit tests, but no live check covers the behaviour.
+- `IMPLEMENTED_BUT_NOT_LIVE_VERIFIED`: the code exists and is reachable, but no live check covers the behaviour.
+- `PARTIALLY_IMPLEMENTED`: some of the required behaviour exists; the rest is missing or unverified.
+- `BLOCKED`: an external dependency prevents the work; the evidence is stated.
+- `NOT_IMPLEMENTED`: no implementation exists.
+
+A green CI run is not a substitute for these labels. Compilation is not implementation; a unit test is not a live test.
 
 ## Environment and pins
 
-- Java 21; Paper 1.21.11-R0.1-SNAPSHOT build 133 (pinned); Citizens 2.0.42 build 4200 (official dist); Sentinel 2.9.4 build 534 (installed for the server, not integrated).
-- WorldEdit is not on the test server. `worldedit-core` 7.3.19 is a compile-time API only. Runnable WorldEdit or FAWE builds for Paper 1.21.11 with Java 21 bytecode were not found on EngineHub or Modrinth (see Blockers).
-- The build sandbox cannot reach Maven Central, PaperMC, Citizens, EngineHub or Modrinth hosts. All compilation and tests run in GitHub Actions.
+- Java 21. Paper 1.21.11-R0.1-SNAPSHOT build 133 (pinned, offline mode on the test server). Citizens 2.0.42 build 4200 (official dist). Sentinel 2.9.4 build 534 (installed on the test server; the plugin does not use it).
+- Test client: Mineflayer 4.39.1 (exact pin, locked in `scripts/ci/test-player/package-lock.json`, installed with `npm ci`). Requires Node.js 22 (CI uses `actions/setup-node` with node 22). Mineflayer's own tested-version list includes Minecraft 1.21.11; this was not separately verified beyond the CI runs listed below.
+- WorldEdit is not on the test server. `worldedit-core` 7.3.19 is a compile-time API only.
+- The build sandbox cannot run Java, Maven, or Paper. All compilation and tests run in GitHub Actions.
 
 ## Evidence used in this report
 
-- Unit tests: 83 of 83 PASS (0 failures, 0 errors) in the build job of run 52090090616. Test classes with counts: WeaponPolicyTest 9, ChunkTicketLedgerTest 7, ChunkTicketManagerTest 10, ArmyRegistryTest 6, BotStateTest 5, TotemIdentityTest 5, CombatRulesTest 6, ArmyIsolationTest 5, DataManagerTest 3, BuildTaskQueueTest 6, SchematicSafetyAndQueueTest 6, ArmorAndEnchantmentTest 7, NullNameGeneratorTest 8.
-- Functional harness: total=125, PASS=114, FAIL=0, NOT_TESTED=11 in run 52090090616 on commit `8c2da1c` (phase 1: 88 checks, phase 2: 27, phase 3: 2, phase 4: 8; each phase printed `FT_SUITE_COMPLETE` with matching `checks=`). Full text is on the `Functional results` check run of the commit.
-- Unit tests in the same run: total=83, PASS=83, FAIL=0, SKIPPED=0.
-- Smoke: Paper 1.21.11 starts, Citizens, Sentinel and TotemOfNull enable and disable, clean exit.
+- Latest CI run for the code described here: https://github.com/supersuperconsolinosteffo-tech/TOTEMOFNULL/actions/runs/52094862045 on commit `d6c2d44`. All jobs succeeded.
+- Unit tests, same run: 83 total, 83 PASS, 0 FAIL, 0 SKIPPED (13 test classes).
+- Functional harness, same run, read from the complete `Functional results` check text: total=143, PASS=139, FAIL=0, NOT_TESTED=4. Per phase (unique checks): phase 1 = 81, phase 2 = 27, phase 3 = 2, phase 4 = 8, phase 5 = 25 (all PASS). The check text repeats the NOT_TESTED lines at its end, which is why the raw line count is higher.
+- Live server evidence per phase is printed in the `FT_SUITE_COMPLETE phase=n checks=N` lines; the script fails if a phase's reported count differs from the FT lines captured.
+- Annotation feeds on check runs are capped and incomplete. The check-run text is the authoritative record.
+
+## Real-player test infrastructure
+
+- `scripts/ci/test-player/test-player.js` is a headless protocol client (Mineflayer). It joins the Paper server in offline mode as `FtLeader`, so the server creates a real `Player` with inventory, permissions, gamemode and attack handling.
+- Control channel: the harness writes `bot-cmd.json` (one command at a time, atomic rename) and the client writes `bot-ack.json`. Actions: `status`, `chat` (real chat command packet), `attackNearest` (real attack packets), `quit`. The client's acknowledgement is only evidence that an action was sent; every gameplay assertion is made from server state (damage events, entity health, army and Citizens registries, resurrect events).
+- Phase 5 runs on a fresh server directory (`server-live/`) so that state from phases 1–4 cannot leak into it. The script starts the client only after port 25565 opens, and always stops it.
+- Cleanup: the phase removes the zombies it spawned, deletes its army, and checks that no Citizens NPC and no chunk ticket remains. Each CI run starts from a fresh server directory.
+- Limitations: one client only; no survival-death test of the client beyond the totem path; the client is offline-mode, so no signed chat profile.
+
+Status: `IMPLEMENTED_AND_LIVE_VERIFIED`. Location: `scripts/ci/test-player/`, `scripts/functional-test.sh` (phase 5), `functional-tests/.../FunctionalTestPlugin.java` (`phaseLive`, `liveSpawnByChat`, `liveLeaderAttack`, `liveDefense`, `liveTotem`, `liveQuit`).
 
 ## Area status
 
-| Area | Status | Evidence / reason |
-|---|---|---|
-| CI pipeline and reporting | IMPLEMENTED AND VERIFIED | Run 52083322646 green: build, unit check run, smoke, functional, functional check run. Full functional text and unit per-test list are readable through the Checks API. Job logs and artifact blobs are not downloadable from the build sandbox, so the check runs are the reporting channel. |
-| Army isolation: same-army melee and projectile | IMPLEMENTED AND VERIFIED | Live, phase 1 and 4: `isolation.*.same-army-melee.blocked`, `same-army-projectile.blocked` (delta 0.0). Earlier `friendly-fire.*` checks also pass. |
-| Army isolation: cross-army, hostility on | IMPLEMENTED AND VERIFIED | Live, phase 1: cross-army melee, projectile and explosion deal damage (deltas 1.44, 1.44, 3.06). |
-| Army isolation: cross-army, hostility off | IMPLEMENTED AND VERIFIED | Live, phase 4 with `combat.inter-army-hostility: false`: cross-army melee, projectile and explosion are blocked (delta 0.0). Config value confirmed by `isolation.hostility-off.setting`. |
-| Hostile zombie damage to units | IMPLEMENTED AND VERIFIED | Live, phases 1 and 4 (`hostile-zombie.damages-unit`). |
-| Explosions | IMPLEMENTED AND VERIFIED | Live world explosions with NPC sources, both modes. |
-| Projectile shooter resolution | IMPLEMENTED AND VERIFIED | Live: arrow with a NULL shooter resolves to its bot; cross-army and same-army cases above. |
-| Leader protection | NOT_TESTED live | Needs a connected Player leader (`isolation.leader-protection`). Unit tests cover the rule (`ArmyIsolationTest`). |
-| Combat assist by a leader (live) | NOT_TESTED live | `combat.leader.attacked.assist` needs a connected Player leader. |
-| Combat target selection (live) | NOT_TESTED live | `CombatManager.engage` needs `Bukkit.getPlayer(leader)`. No player client in the harness. Target validation is unit tested (`CombatRulesTest`). |
-| Chunk ticket: movement | IMPLEMENTED AND VERIFIED | Live, phase 1: a unit teleported from chunk (18,0) to (20,0) ends with the ticket on the new chunk only. Old chunk unticketed and not force-loaded; intermediate chunk never ticketed. |
-| Chunk ticket: army deletion | IMPLEMENTED AND VERIFIED | Live, phase 1: ticket released, chunk not force-loaded, NPC removed. |
-| Chunk ticket: ledger rules | IMPLEMENTED AND VERIFIED (unit) | `ChunkTicketManagerTest` (10) and `ChunkTicketLedgerTest` (7): add-before-remove ordering, no duplicates, failed add keeps old ticket, world change, idempotent release, no stale tickets after repeated movement, releaseAll. |
-| Chunk ticket: death, Void Link, shutdown, restart | IMPLEMENTED BUT NOT LIVE-VERIFIED | Death and Void Link both go through the removal hooks (`removeDeadBot`, `destroyArmy`); deletion is verified live. Shutdown `releaseAll` and ticket re-acquisition after restart are not checked live. |
-| Chunk ticket: refresh cost | IMPLEMENTED BUT NOT LIVE-VERIFIED | Refresh runs every 5 ticks; the ledger makes unchanged positions free. Not measured. |
-| Ownership and army registry | IMPLEMENTED AND VERIFIED | Live `ownership.registered.*`, `army.ids.consistent`, `isolation.army-b.separate-army`. |
-| Rank armor (Netherite, trims, no Thorns) | IMPLEMENTED AND VERIFIED | Live `equipment.chest-trim.*` and `equipment.no-thorns.*` for SOLDIER, GENERAL, COMMANDER (phase 1 and 2). |
-| Rank weapons, shields, off-hand progression | IMPLEMENTED AND VERIFIED | Live phases 1 and 2: SOLDIER netherite sword + shield, GENERAL netherite sword + shield, COMMANDER netherite axe + shield, promotee re-equipped to GENERAL (`equipment.weapon.*`, `restart.equipment.*.weapon.*`). Loadouts are data in `npc/WeaponPolicy` (unit-tested, 9 tests). No crossbow: no ranged combat mode exists yet. |
-| Usernames | IMPLEMENTED AND VERIFIED | Live `username.valid.*` for each rank. |
-| Restart persistence of armies and units | IMPLEMENTED AND VERIFIED | Live phase 2: restored army and 3 units, no duplicate NPCs, spawned after restart. |
-| Void Link (own army) | IMPLEMENTED AND VERIFIED | Live phase 2 and 3: all units removed, repeat is a no-op, no orphan NPCs after restart. |
-| Void Link (other leader isolated) | NOT_TESTED | `void-link.other-leader-isolated`: the harness has one Void Link army in phase 2; isolation is covered by `ArmyRegistryTest` only. |
-| Totem identity (PDC) | IMPLEMENTED AND VERIFIED | Live `totem.custom.*`, `totem.vanilla.rejected`, `totem.name-only-spoof.rejected`. |
-| Totem activation event path (ACTIVATION_ONLY, TOTEM_DESTROYED, ADMIN_RECALL) | NOT_TESTED | `totem.vanilla-activation.and-slot-movement` needs `EntityResurrectEvent` from a real player. The `give` path and identity are live-verified. |
-| Commands: usage, permission denial, requires-army and requires-player errors | IMPLEMENTED AND VERIFIED | Live phase 1 (`cmd.*`): the real `/null` PluginCommand executes with non-player senders; each message is checked per command. Permission denials are checked by effect (no unit created). |
-| Commands: `give` and Totem duplicate guard | IMPLEMENTED AND VERIFIED | Live `cmd.give.service.*`: first give succeeds on a Player object, second is refused (1 Totem). The console spawn has no effect. |
-| Tab completion filtered by permission | IMPLEMENTED AND VERIFIED | Live `tab.*`: admin sees 10 subcommands, limited sender sees only `follow`, no-permission sender sees none, `give` hidden without admin. |
-| Commands as a connected Player | NOT_TESTED live | Needs a player client. Spawn/mode success, permission with a real Player, and count validation for a Player are NOT_TESTED. |
-| FOLLOW, GUARD, PASSIVE, REGROUP | IMPLEMENTED BUT NOT LIVE-VERIFIED | Mode and regroup code exists and is reachable through `/null` (permission and army checks live). The behaviour itself is not exercised live. |
-| Combat assist and defense | IMPLEMENTED BUT NOT LIVE-VERIFIED | Code exists; live path needs a connected leader (NOT_TESTED). |
-| Build (construction) | BLOCKED | WorldEdit/FAWE runtime is not available for Paper 1.21.11 with Java 21 bytecode. Physical placement is NOT_TESTED (`construction.physical.placement`). BuildTaskQueueTest and SchematicSafetyAndQueueTest (12 tests) cover queue and safety logic only. |
-| Schematic parsing (`.schem`) | NOT IMPLEMENTED | No verified parser on a real `.schem` file. |
-| Sentinel integration | NOT IMPLEMENTED | Sentinel is installed on the test server only. The plugin does not call Sentinel (`sentinel.integration` is NOT_TESTED). |
-| Skins | PARTIALLY IMPLEMENTED | Unconfigured skin is reported and the NPC is kept (`skin.failure.handled`). Applying a valid signed skin is NOT_TESTED (`skin.black.applied`: no signed texture available offline). Skin visibility is not checked. |
-| Multi-army and lifecycle stress | NOT IMPLEMENTED | Not started. |
+| Area | Status | Implementation | Unit evidence | Live evidence (run 52094862045) | Known limitations |
+|---|---|---|---|---|---|
+| Real Player test infrastructure | IMPLEMENTED_AND_LIVE_VERIFIED | `scripts/ci/test-player/`, phase 5 | n/a | `live.bot.joined-as-real-player`, `live.bot.op-granted`, `live.bot.client-sees-inventory` | One client. Offline mode. |
+| Leader attacks hostile → army assists | IMPLEMENTED_AND_LIVE_VERIFIED | `PlayerCombatListener`, `CombatManager.engage`, `CombatManager.attackRound` | `CombatRulesTest`, `ArmyIsolationTest` | `live.bot.client-attack-sent`, `live.combat.leader-melee-damages-hostile` (leaderHits=2), `live.combat.units-assist-leader` (unitHits=3) | Zombie is stationary (AI off) for determinism. |
+| Units never damage their leader | IMPLEMENTED_AND_LIVE_VERIFIED | `FriendlyFireProtection`, `BotDamageListener` | `ArmyIsolationTest` | `live.combat.no-unit-damage-to-leader` (0 unit hits on leader) | Checked while the army was engaged with a hostile mob. |
+| Hostile damages leader → army defends | IMPLEMENTED_AND_LIVE_VERIFIED | `PlayerCombatListener` ("leader was attacked") | `CombatRulesTest` | `live.defense.leader-damaged-by-hostile` (damage via `Player.damage(amount, source)`), `live.defense.units-defend-leader` (unit hit on attacker, attacker health 20→9.18) | Attacker is stationary; damage is applied through the Bukkit damage API, not a mob's own AI. |
+| Target release when the target is removed | IMPLEMENTED_AND_LIVE_VERIFIED | `CombatManager.tick`, `release` | — | `live.combat.released-when-target-removed`, `live.combat.units-stop-pursuing` (no unit in COMBAT) | Only the removal case is live. Out-of-range and PASSIVE release are not. |
+| Same-army friendly fire blocked | IMPLEMENTED_AND_LIVE_VERIFIED | `FriendlyFireProtection` | `ArmyIsolationTest` | `isolation.hostility-on.same-army-*.blocked`, phase 4 `isolation.hostility-off.same-army-*` | — |
+| Foreign-army hostility ON / OFF | IMPLEMENTED_AND_LIVE_VERIFIED | `FriendlyFireProtection.Side`, config `combat.inter-army-hostility` | `ArmyIsolationTest` (5) | phase 1 `isolation.hostility-on.cross-army-*.damaged`, phase 4 `isolation.hostility-off.cross-army-*.blocked` | — |
+| Ordinary hostile mob damages unit | IMPLEMENTED_AND_LIVE_VERIFIED | `BotDamageListener` | — | `isolation.hostility-on.hostile-zombie.damages-unit`, phase 4 counterpart | — |
+| Leader protection by a foreign or same-army unit (directed attack) | IMPLEMENTED_AND_UNIT_TESTED | `ArmyIsolationTest` | 5 tests | Covered by `live.combat.no-unit-damage-to-leader` only in the sense that no unit hit the leader. | A directed attack on the leader was not scripted. |
+| PASSIVE mode: no initiation, no assist | IMPLEMENTED_BUT_NOT_LIVE_VERIFIED | `CombatManager.engage` returns false for PASSIVE | `BotStateTest` (state rules only) | — | Not scripted in phase 5. |
+| FOLLOW / GUARD / REGROUP movement | IMPLEMENTED_BUT_NOT_LIVE_VERIFIED | `ArmyManager.setMode`, `regroup`, `BotState` | `BotStateTest` | Mode command reachable through `/null` (permission checks live) | Not scripted: no check that NPCs move. |
+| Commands: usage, requires-army, requires-player, permission denial | IMPLEMENTED_AND_LIVE_VERIFIED | `NullCommand` | — | phase 1 `cmd.*` (non-player senders via the registered PluginCommand); phase 5 `live.command.permission-denied-via-client` (real client, deopped), `live.command.invalid-count-via-client` | — |
+| Commands: `/null spawn` from a real client | IMPLEMENTED_AND_LIVE_VERIFIED | `NullCommand.spawn` | — | `live.command.spawn-via-client-chat` (2 units, all spawned in Citizens) | — |
+| `give` and the Totem duplicate guard | IMPLEMENTED_AND_LIVE_VERIFIED | `NullCommand.giveTotem`, `holdsNullTotem` | — | `cmd.give.service.first-grant`, `cmd.give.service.no-duplicate`, `live.totem.bound-totem-given` | — |
+| Tab completion filtered by permission | IMPLEMENTED_AND_LIVE_VERIFIED | `NullCommandTabCompleter` | — | `tab.subcommands.*`, `tab.give.hidden-without-admin`, `tab.promote.no-army-names-for-console` | — |
+| Totem identity (PDC, not name) | IMPLEMENTED_AND_LIVE_VERIFIED | `TotemIdentity` | `TotemIdentityTest` (5) | `totem.custom.*`, `totem.vanilla.rejected`, `totem.name-only-spoof.rejected` | — |
+| Totem activation: real resurrection event (ACTIVATION_ONLY) | IMPLEMENTED_AND_LIVE_VERIFIED | `NullTotemListener.onResurrect`, `VoidLinkManager.trigger` | — | `live.totem.custom-resurrect-event-fired` (one OFF_HAND, not cancelled), `live.totem.custom-activation-voids-link`, `live.totem.activation-exactly-once`, `live.totem.player-survived` | Only ACTIVATION_ONLY is live. |
+| Vanilla Totem of Undying does not void the link | IMPLEMENTED_AND_LIVE_VERIFIED | `NullTotemListener` (ignores unbound totems) | — | `live.totem.vanilla-popped-normally` (vanilla popped, player alive), `live.totem.vanilla-does-not-void-link` (units 2 → 2) | — |
+| Slot movement never activates | IMPLEMENTED_AND_LIVE_VERIFIED | Listener only handles resurrect/death/item-damage | — | `live.totem.slot-movement-no-activation` (off-hand → slot 5 → original slot) | — |
+| Void Link cleanup (NPCs, registry, tickets) | IMPLEMENTED_AND_LIVE_VERIFIED | `VoidLinkManager`, `ArmyManager.destroyArmy` | `ArmyRegistryTest` | `live.cleanup.army-and-npcs-removed`, `live.cleanup.chunk-tickets-released`; phase 2 `void-link.*` | Tasks and Sentinel state not checked (Sentinel not integrated). |
+| TOTEM_DESTROYED and ADMIN_RECALL modes | IMPLEMENTED_BUT_NOT_LIVE_VERIFIED | `NullTotemListener.onDeath`, `onItemDamage`, `/null voidlink` | — | `cmd.voidlink.wrong-mode` only | Needs a phase with the mode changed in config. |
+| Chunk ticket: movement and deletion | IMPLEMENTED_AND_LIVE_VERIFIED | `ChunkTicketManager`, `ChunkTicketLedger` | `ChunkTicketManagerTest` (10), `ChunkTicketLedgerTest` (7) | `chunk.ticket.*`, `chunk.old-chunk.ticket-removed`, `chunk.ticket.released-on-army-deletion` | Shutdown `releaseAll` not checked live. |
+| Rank armour (Netherite, FLOW trims, no Thorns) | IMPLEMENTED_AND_LIVE_VERIFIED | `NullNPCFactory`, `NullEquipmentManager` | `ArmorAndEnchantmentTest` (7) | `equipment.chest-trim.*`, `equipment.no-thorns.*`, `restart.equipment.*` | — |
+| Rank weapons and shields | IMPLEMENTED_AND_LIVE_VERIFIED | `WeaponPolicy`, `NullEquipmentManager` | `WeaponPolicyTest` (9) | `equipment.weapon.*`, `restart.equipment.*.weapon.*` | No crossbow: no ranged combat mode exists. |
+| Usernames | IMPLEMENTED_AND_LIVE_VERIFIED | `NullNameGenerator` | `NullNameGeneratorTest` (8) | `username.valid.*` | — |
+| Restart persistence of armies and units | IMPLEMENTED_AND_LIVE_VERIFIED | `DataManager`, `TotemOfNullPlugin.restoreState` | `DataManagerTest` (3) | phase 2 `restart.*` (spawned after restart, no duplicates) | Restart with a connected client is not tested. |
+| Army isolation (phase-level) | IMPLEMENTED_AND_LIVE_VERIFIED | `FriendlyFireProtection`, `CombatManager.candidate` | `ArmyIsolationTest` (5) | see isolation rows above | — |
+| Skin configuration and failure path | IMPLEMENTED_AND_LIVE_VERIFIED | `NullSkinManager` | — | `skin.failure.handled` | — |
+| Skin applied and visible to a client | NOT_IMPLEMENTED (verification not possible yet) | `NullSkinManager` (no signed texture configured) | — | `skin.black.applied` NOT_TESTED | No signed texture in the repo or on the test server. Client-side appearance is not checked by the client (Mineflayer does not render). |
+| Sentinel integration | NOT_IMPLEMENTED | Sentinel 2.9.4 is installed on the test server only | — | `sentinel.integration` NOT_TESTED | Not started in this phase. |
+| Schematic parsing and physical construction | BLOCKED | `construction/*` (queue, safety logic) | `BuildTaskQueueTest` (6), `SchematicSafetyAndQueueTest` (6) | `construction.physical.placement` NOT_TESTED | No runnable Java 21 WorldEdit or FAWE build for Paper 1.21.11 found (see Blockers). Not re-investigated in this phase. |
+| Combat state cleanup on NPC death or removal | IMPLEMENTED_BUT_NOT_LIVE_VERIFIED | `BotDeathListener`, `ArmyManager.removeDeadBot` | — | — | Not scripted. |
+| Multi-army lifecycle stress | NOT_IMPLEMENTED | — | — | — | Not started in this phase. |
+| Void Link isolation for a second leader | NOT_TESTED | `ArmyRegistryTest` only | 1 test | `void-link.other-leader-isolated` NOT_TESTED: the harness has one Void Link army in phase 2. | Needs a second army in phase 2. |
+| CI pipeline and reporting | IMPLEMENTED_AND_LIVE_VERIFIED | `.github/workflows/build.yml`, `scripts/ci/publish_check.py` | — | Unit and functional check runs published with full text; functional totals checked against per-phase `checks=` counts. | Job logs and artifact blobs are not downloadable from the build sandbox; check runs are the reporting channel. |
+
+## NOT_TESTED checks in the latest run
+
+- `construction.physical.placement`: needs a runnable WorldEdit or FAWE for Paper 1.21.11 on Java 21. Not installed.
+- `sentinel.integration`: the plugin does not call Sentinel yet.
+- `skin.black.applied`: needs `skins.texture` and `skins.signature` set to a valid signed texture. None is configured or available offline.
+- `void-link.other-leader-isolated`: needs a second army in phase 2.
 
 ## Blockers
 
-1. **WorldEdit / FAWE runtime.** No runnable Java 21 build for Paper 1.21.11 found on EngineHub or Modrinth (WorldEdit 7.4.x is class version 69, and `-dist` jars are not published for 7.3.19 or 7.4.6). Construction stays behind the `BLOCKED` label until a runnable build is pinned and tested.
-2. **Player client.** The harness has no connected player. Commands, leader protection, live combat target selection and the totem activation event path need one.
+1. **WorldEdit / FAWE runtime.** No runnable Java 21 build for Paper 1.21.11 was found on EngineHub or Modrinth (WorldEdit 7.4.x is class version 69; `-dist` jars are not published for 7.3.19 or 7.4.6). Construction stays `BLOCKED`. This was not re-investigated in the latest phase.
+2. **Signed skin texture.** No signed texture is configured. Applying a skin and checking client-side appearance is not possible without one.
 
 ## Remaining work
 
-Done in this milestone: army isolation (live, both hostility modes), chunk-ticket movement and release, rank weapons, command permissions and tab completion, the `give` duplicate guard.
+Not done in this phase, in order of priority:
 
-Not done: combat assist and defense (live), FOLLOW/GUARD/PASSIVE/REGROUP behaviour tests, Sentinel integration, schematic parsing and physical construction (blocked at runtime on WorldEdit), the totem activation event path, skin application and visibility, and the multi-army lifecycle stress scenario. These are NOT IMPLEMENTED or NOT_TESTED as labelled in the table above.
+1. PASSIVE, FOLLOW, GUARD, and REGROUP behaviour checks with real movement, combat interruption and restoration, and restart persistence of mode and guard location.
+2. Sentinel integration: configure NULL NPCs, route target selection through `TargetValidator`, and verify attack, leader protection, same-army protection, foreign-army policy, PASSIVE, removal, and restart.
+3. Physical construction: re-test the WorldEdit/FAWE runtime with current releases; if it loads, implement schematic loading and NPC placement.
+4. Ranged equipment: the crossbow decision is unresolved. No ranged combat mode exists.
+5. Skins: configure a valid signed texture fixture, check application and restart, and report visibility as not checked unless a client renders it.
+6. Multi-army stress and lifecycle testing (multiple leaders, repeated spawn/restore, leader disconnect, Void Link of one army among several, no leaked tasks or tickets).
+7. Void Link in TOTEM_DESTROYED and ADMIN_RECALL modes (needs a phase with the mode changed in config).
 
 ## Diagnostics
 
-- The friendly-fire projectile check records the last damage event (damager, cause, cancelled, victim) in its detail, so a failure is diagnosable from `functional-results.txt`.
-- The restore path logs each restored unit (NPC id, entity state, location). These lines are kept because restore failures are otherwise hard to see.
-- The `FT-DIAG` timeline logging was removed earlier in this milestone's history; it is not present in the current harness.
+- The functional check text includes the full detail for every check, so failures are diagnosable from the check run.
+- Phase logs: `ft-log-phase<n>.txt` and `server-*/server-phase<n>.log`. Client log: `server-live/bot.log`.
+- The `FT-DIAG` timeline logging was removed in an earlier phase; restore failure details are logged per unit and are kept.
