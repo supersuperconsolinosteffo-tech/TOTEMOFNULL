@@ -370,7 +370,12 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         Recorder followOnly = new Recorder(Set.of("totemofnull.use", "totemofnull.follow"));
         Recorder admin = new Recorder(ALL_PERMISSIONS);
 
-        expectMessage("cmd.permission.use-denied", none, "null spawn 1", "do not have permission");
+        // Bukkit sends the permission denial as an Adventure Component, which the recorder does not capture, so the
+        // denial is verified by its effect: no unit is created for a sender without totemofnull.use.
+        int unitsBeforeDenied = armies.registry().takenUsernames().size();
+        run(none.sender(), "null spawn 1");
+        check("cmd.permission.use-denied", armies.registry().takenUsernames().size() == unitsBeforeDenied,
+                "units before=" + unitsBeforeDenied + " after=" + armies.registry().takenUsernames().size());
         expectMessage("cmd.permission.spawn-denied", basic, "null spawn 1", "Missing permission totemofnull.spawn");
         expectMessage("cmd.permission.build-denied", basic, "null build x", "Missing permission totemofnull.build");
         expectMessage("cmd.permission.killall-denied", basic, "null killall", "Missing permission totemofnull.killall");
