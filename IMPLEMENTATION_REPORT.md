@@ -10,9 +10,9 @@ Status labels: `IMPLEMENTED AND VERIFIED` (live server evidence in CI), `IMPLEME
 
 ## Evidence used in this report
 
-- Unit tests: 83 of 83 PASS (0 failures, 0 errors) in the build job of run 52089693173. Test classes with counts: WeaponPolicyTest 9, ChunkTicketLedgerTest 7, ChunkTicketManagerTest 10, ArmyRegistryTest 6, BotStateTest 5, TotemIdentityTest 5, CombatRulesTest 6, ArmyIsolationTest 5, DataManagerTest 3, BuildTaskQueueTest 6, SchematicSafetyAndQueueTest 6, ArmorAndEnchantmentTest 7, NullNameGeneratorTest 8.
-- Functional harness: total=126, PASS=114, FAIL=0, NOT_TESTED=12 in run 52089693173 (phase 1: 89 checks, phase 2: 27, phase 3: 2, phase 4: 8; each phase printed `FT_SUITE_COMPLETE` with matching `checks=`). Full text is on the `Functional results` check run of the commit.
-- Exact totals and the NOT_TESTED list for the final commit are in the final report (run URL there).
+- Unit tests: 83 of 83 PASS (0 failures, 0 errors) in the build job of run 52090090616. Test classes with counts: WeaponPolicyTest 9, ChunkTicketLedgerTest 7, ChunkTicketManagerTest 10, ArmyRegistryTest 6, BotStateTest 5, TotemIdentityTest 5, CombatRulesTest 6, ArmyIsolationTest 5, DataManagerTest 3, BuildTaskQueueTest 6, SchematicSafetyAndQueueTest 6, ArmorAndEnchantmentTest 7, NullNameGeneratorTest 8.
+- Functional harness: total=125, PASS=114, FAIL=0, NOT_TESTED=11 in run 52090090616 on commit `8c2da1c` (phase 1: 88 checks, phase 2: 27, phase 3: 2, phase 4: 8; each phase printed `FT_SUITE_COMPLETE` with matching `checks=`). Full text is on the `Functional results` check run of the commit.
+- Unit tests in the same run: total=83, PASS=83, FAIL=0, SKIPPED=0.
 - Smoke: Paper 1.21.11 starts, Citizens, Sentinel and TotemOfNull enable and disable, clean exit.
 
 ## Area status
