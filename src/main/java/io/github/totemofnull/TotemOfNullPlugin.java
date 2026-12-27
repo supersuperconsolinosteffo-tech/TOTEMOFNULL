@@ -14,6 +14,7 @@ import io.github.totemofnull.core.Army;
 import io.github.totemofnull.core.ArmyManager;
 import io.github.totemofnull.core.Bot;
 import io.github.totemofnull.core.BotState;
+import io.github.totemofnull.core.ChunkTicketManager;
 import io.github.totemofnull.listeners.BotDamageListener;
 import io.github.totemofnull.listeners.BotDeathListener;
 import io.github.totemofnull.listeners.PlayerCombatListener;
@@ -32,7 +33,6 @@ import net.citizensnpcs.api.CitizensAPI;
 import net.citizensnpcs.api.npc.NPC;
 import net.citizensnpcs.api.npc.NPCRegistry;
 import org.bukkit.Bukkit;
-import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -64,6 +64,7 @@ public final class TotemOfNullPlugin extends JavaPlugin {
     private final List<BukkitTask> tasks = new ArrayList<>();
     private boolean restored;
     private VoidLinkManager voidLink;
+    private ChunkTicketManager tickets;
 
     @Override
     public void onEnable() {
@@ -91,6 +92,14 @@ public final class TotemOfNullPlugin extends JavaPlugin {
         schematics = new SchematicLoader(getDataFolder().toPath().resolve("schematics"));
         dataManager = new DataManager(getDataFolder().toPath().resolve("data").resolve("armies.yml").toFile());
 
+        tickets = new ChunkTicketManager(this, getLogger());
+        armies.onBotRemoved(bot -> tickets.release(bot.id()));
+        armies.onBotSpawned(bot -> {
+            NPC npc = armies.npc(bot);
+            if (npc != null) {
+                tickets.acquire(bot.id(), npc.getStoredLocation());
+            }
+        });
         armies.onBotRemoved(builds::onBotRemoved);
         armies.onArmyRemoved(builds::onArmyRemoved);
         armies.onRegroup(army -> combat.release(army));
@@ -131,6 +140,9 @@ public final class TotemOfNullPlugin extends JavaPlugin {
     public void onDisable() {
         tasks.forEach(BukkitTask::cancel);
         tasks.clear();
+        if (tickets != null) {
+            tickets.releaseAll();
+        }
         if (armies != null && dataManager != null && restored) {
             try {
                 dataManager.save(DataManager.capture(armies, builds.sessions()));
@@ -291,12 +303,8 @@ public final class TotemOfNullPlugin extends JavaPlugin {
         if (location == null) {
             getLogger().warning("NULL unit " + record.username() + " has no location; it stays despawned.");
         } else {
-            Chunk chunk = location.getWorld().getChunkAt(location.getBlockX() >> 4, location.getBlockZ() >> 4);
-            if (!chunk.isLoaded()) {
-                chunk.load(true);
-            }
-            chunk.addPluginChunkTicket(this);
-            chunk.setForceLoaded(true);
+            // The ticket is owned by the unit id; it is released when the unit is removed or the plugin shuts down.
+            tickets.acquire(record.id(), location);
             boolean valid = npc.getEntity() != null && npc.getEntity().isValid();
             if (!valid) {
                 if (npc.isSpawned()) {

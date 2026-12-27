@@ -43,6 +43,7 @@ public final class ArmyManager {
     private final List<Consumer<Bot>> botRemovedHooks = new ArrayList<>();
     private final List<Consumer<Army>> armyRemovedHooks = new ArrayList<>();
     private final List<Consumer<Army>> regroupHooks = new ArrayList<>();
+    private final List<Consumer<Bot>> botSpawnedHooks = new ArrayList<>();
 
     public ArmyManager(PluginSettings settings, NullNPCFactory npcFactory, NullEquipmentManager equipment,
                        Logger log) {
@@ -65,6 +66,8 @@ public final class ArmyManager {
     public void onBotRemoved(Consumer<Bot> hook) { botRemovedHooks.add(hook); }
     public void onArmyRemoved(Consumer<Army> hook) { armyRemovedHooks.add(hook); }
     public void onRegroup(Consumer<Army> hook) { regroupHooks.add(hook); }
+    /** Fired once per unit after a whole spawn call succeeded; a failed call fires nothing. */
+    public void onBotSpawned(Consumer<Bot> hook) { botSpawnedHooks.add(hook); }
 
     /** Citizens NPC bound to a bot, or null when the NPC no longer exists. */
     public NPC npc(Bot bot) {
@@ -135,6 +138,7 @@ public final class ArmyManager {
             }
             throw ex;
         }
+        created.forEach(bot -> botSpawnedHooks.forEach(h -> h.accept(bot)));
         return created;
     }
 
