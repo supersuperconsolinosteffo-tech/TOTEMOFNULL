@@ -116,6 +116,11 @@ run_phase() {
     [ -d "$SERVER_BEHAVIOUR/plugins/TotemOfNull/data" ] || fail "phase 7: no saved data from phase 6 in $SERVER_BEHAVIOUR"
   fi
   echo "$n" > "$plugin_dir/phase"
+  if needs_client "$n"; then
+    # A client that starts before the harness resets its files would read the previous phase's command file and
+    # advance its command counter past this phase's ids. Remove them before the server and client start.
+    rm -f "$plugin_dir/bot-cmd.json" "$plugin_dir/bot-cmd.json.tmp" "$plugin_dir/bot-ack.json"
+  fi
   if [ "$n" = "4" ]; then
     # Phase 4 runs with inter-army hostility disabled. The config is written by the plugin on phase 1 start.
     if [ -f "$CONFIG_MAIN" ] && [ "$(grep -c '^  inter-army-hostility: true' "$CONFIG_MAIN")" = "1" ]; then

@@ -153,7 +153,8 @@ function handle(cmd) {
 }
 
 function poll() {
-  if (busy || ended || !bot || !bot.entity || !fs.existsSync(cmdFile)) {
+  // Before the entity exists only status is answered (with spawned=false), so a harness can see the client's state.
+  if (busy || ended || !bot || !fs.existsSync(cmdFile)) {
     return;
   }
   let cmd;
@@ -163,6 +164,9 @@ function poll() {
     return; // partially written; the harness writes atomically, so this is only a race.
   }
   if (!cmd || typeof cmd.id !== 'number' || cmd.id <= lastId) {
+    return;
+  }
+  if (!bot.entity && cmd.action !== 'status') {
     return;
   }
   lastId = cmd.id;

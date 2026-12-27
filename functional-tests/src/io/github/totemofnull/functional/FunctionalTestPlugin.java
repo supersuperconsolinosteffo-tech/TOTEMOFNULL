@@ -1432,25 +1432,30 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         return sb.toString();
     }
 
-    /** Requires the client to have spawned: the client only acts once its own entity exists. */
+    /** Requires the client to have spawned. Polls status for up to ~30 s; the client answers before it has spawned. */
     private Step clientReady(String tag) {
-        return next -> {
-            try {
-                long id = sendBot("status", "");
-                awaitAck(id, 600, "behaviour.client-ready." + tag, ack -> {
-                    boolean spawned = ack.raw().contains("\"spawned\":true");
-                    check("behaviour.client-ready." + tag, spawned, abbreviate(ack.raw()));
-                    if (spawned) {
-                        next.run();
-                    } else {
-                        finishSuite();
-                    }
-                });
-            } catch (IOException ex) {
-                check("behaviour.client-ready." + tag, false, ex.toString());
-                finishSuite();
-            }
-        };
+        return next -> pollReady(tag, 0, next);
+    }
+
+    private void pollReady(String tag, int attempt, Runnable next) {
+        try {
+            long id = sendBot("status", "");
+            awaitAck(id, 100, "behaviour.client-ready." + tag, ack -> {
+                if (ack.raw().contains("\"spawned\":true")) {
+                    check("behaviour.client-ready." + tag, true, "attempts=" + (attempt + 1));
+                    next.run();
+                } else if (attempt < 30) {
+                    waitTicks(() -> false, 40, () -> pollReady(tag, attempt + 1, next));
+                } else {
+                    check("behaviour.client-ready." + tag, false, "client not spawned after 30 attempts: "
+                            + abbreviate(ack.raw()));
+                    finishSuite();
+                }
+            });
+        } catch (IOException ex) {
+            check("behaviour.client-ready." + tag, false, ex.toString());
+            finishSuite();
+        }
     }
 
     private static double distance(Location a, Location b) {
@@ -1638,7 +1643,10 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         // C. FOLLOW resumes after PASSIVE.
         s.add(say("follow-again", "/null follow"));
         s.add(pause(60));
-        s.add(verify(() -> memo.put("pc", unitLocations(liveArmy()))));
+        s.add(verify(() -> {
+            memo.put("pc", unitLocations(liveArmy()));
+            memo.put("pcLeader", describeLeader());
+        }));
         s.add(walk("east", -90, 2000));
         s.add(pause(120));
         s.add(verify(this::checkFollowResumes));
@@ -1649,7 +1657,10 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         s.add(waitThen(() -> unitHitsOn(((UUID) memo.get("zid"))) > 0, 400, this::checkFollowCombatHits));
         s.add(verify(this::removeCombatZombie));
         s.add(waitThen(() -> !anyUnit(liveArmy(), BotState.COMBAT), 300, this::checkCombatReleased));
-        s.add(verify(() -> memo.put("pd", unitLocations(liveArmy()))));
+        s.add(verify(() -> {
+            memo.put("pd", unitLocations(liveArmy()));
+            memo.put("pdLeader", describeLeader());
+        }));
         s.add(walk("east", -90, 2000));
         s.add(pause(120));
         s.add(verify(this::checkFollowAfterCombat));
@@ -1824,7 +1835,8 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         double far = maxDistanceFrom(leaderNow(), now.values());
         check("behaviour.resume.units-follow-again", allUnits(army, BotState.FOLLOW) && minMoved >= 2.0,
                 "minDisplacement=" + fmt(minMoved) + " FOLLOW=" + allUnits(army, BotState.FOLLOW));
-        check("behaviour.resume.units-keep-up", far <= KEEP_UP_LIMIT, "maxDistanceToLeader=" + fmt(far));
+        check("behaviour.resume.units-keep-up", far <= KEEP_UP_LIMIT, "maxDistanceToLeader=" + fmt(far)
+                + " leader=" + describeLeader() + " leaderAtSample=" + memo.get("pcLeader") + describeUnits(army));
     }
 
     private void spawnCombatZombieForFollow() {
@@ -1862,7 +1874,8 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         check("behaviour.combat.follow-resumes-after-combat", allUnits(army, BotState.FOLLOW)
                 && minMoved >= 2.0 && far <= KEEP_UP_LIMIT,
                 "FOLLOW=" + allUnits(army, BotState.FOLLOW) + " minDisplacement=" + fmt(minMoved)
-                        + " maxDistanceToLeader=" + fmt(far));
+                        + " maxDistanceToLeader=" + fmt(far) + " leader=" + describeLeader()
+                        + " leaderAtSample=" + memo.get("pdLeader") + describeUnits(army));
     }
 
     private void spawnGuardInsideZombie() {
