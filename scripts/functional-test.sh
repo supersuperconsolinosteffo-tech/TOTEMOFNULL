@@ -23,7 +23,7 @@ fail() { echo "::error title=functional::$1"; FAILED=1; }
 mvn -B -q dependency:build-classpath -Dmdep.outputFile="$ROOT/target/ft-classpath.txt" -Dmdep.includeScope=provided \
   || { fail "could not resolve the Maven classpath"; exit 1; }
 rm -rf target/ft-classes && mkdir -p target/ft-classes
-javac -encoding UTF-8 -release 21 -d target/ft-classes -cp "$(cat target/ft-classpath.txt):target/TotemOfNull.jar" \
+javac -encoding UTF-8 --release 21 -d target/ft-classes -cp "$(cat target/ft-classpath.txt):target/TotemOfNull.jar" \
   $(find functional-tests/src -name '*.java') > target/ft-javac.log 2>&1 \
   || { python3 scripts/ci/annotate-log.py target/ft-javac.log ft-javac 200; fail "harness compilation failed"; exit 1; }
 cp functional-tests/plugin.yml target/ft-classes/
