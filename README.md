@@ -10,7 +10,7 @@ A Paper plugin for Minecraft 1.21.11 that adds a Totem of Null, a Void Link mech
 - Node.js 22 and npm (only for the functional test client in `scripts/ci/test-player`)
 - Paper 1.21.11, build 133
 - Citizens 2.0.42 (official dist, build 4200)
-- Sentinel 2.9.4 (build 534): installed on the test server; the plugin does not use it (`NOT IMPLEMENTED`)
+- Sentinel 2.9.4 (build 534): detected and version-gated at enable. Autonomous Sentinel targeting is disabled for NULL units (the `SentinelTrait` is never left on a NULL NPC) because Sentinel's damage handling altered combat in live testing. Live verified by a real zombie hit: no Sentinel decision, damage applied (see IMPLEMENTATION_REPORT.md).
 - WorldEdit / FastAsyncWorldEdit: not installed on the test server. No Java 21 runnable build for Paper 1.21.11 was found (see the report). Schematic construction is `BLOCKED` at runtime.
 
 ## Build

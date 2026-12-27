@@ -82,7 +82,7 @@ Status: `IMPLEMENTED_AND_LIVE_VERIFIED`. Location: `scripts/ci/test-player/`, `s
 | Combat policy shared by listeners and Sentinel | IMPLEMENTED_BUT_NOT_LIVE_VERIFIED | `TargetValidator`, `EngagementRules` used by `CombatManager` | `CombatRulesTest`, `EngagementRulesTest` | Listener paths covered by the behaviour checks above | Sentinel does not use this policy yet (see Sentinel row). |
 | Combat state cleanup on NPC death or removal | IMPLEMENTED_BUT_NOT_LIVE_VERIFIED | `BotDeathListener`, `ArmyManager.removeDeadBot`, `UnitNavigator.release` | `ArmyRegistryTest` | `behaviour.cleanup.army-removed` (NPCs gone after `destroyArmy`) | Death of one unit mid-combat not live tested. |
 | Leader protection by a foreign or same-army unit (directed attack) | IMPLEMENTED_AND_UNIT_TESTED | `ArmyIsolationTest`, `FriendlyFireProtection` | 5 tests | Only `live.combat.no-unit-damage-to-leader` (0 unit hits on leader) | A directed attack on the leader by a second army was not scripted. |
-| Sentinel integration | NOT_IMPLEMENTED | Sentinel 2.9.4 is installed on the test server only | — | `sentinel.integration` NOT_TESTED | Not started. |
+| Sentinel integration (detection, version gate, autonomy disabled for NULL units) | IMPLEMENTED_AND_LIVE_VERIFIED for the disabled state | `sentinel/SentinelBridge`, `sentinel/SentinelCompatibility`, `NullNPCFactory`, `TotemOfNullPlugin.restoreBot` | `SentinelCompatibilityTest` (4) | `sentinel.autonomy.trait-absent`, `sentinel.autonomy.no-decisions`, `sentinel.autonomy.hit-applied` | Sentinel is not steering NULL units. Constrained use was tried and rejected (see Architecture decision below). Restart re-check: restore path calls `disableAutonomy` (not yet live-verified across restart). |
 | Multi-army lifecycle stress | NOT_IMPLEMENTED | — | — | — | Not started. |
 | Skins: black skin and visibility | NOT_IMPLEMENTED (verification not possible yet) | `NullSkinManager` | — | `skin.black.applied` NOT_TESTED | See Blockers. |
 | Ranged (crossbow) | NOT_IMPLEMENTED | — | — | — | Decision: not assigned yet; no crossbow is equipped. |
@@ -91,7 +91,7 @@ Status: `IMPLEMENTED_AND_LIVE_VERIFIED`. Location: `scripts/ci/test-player/`, `s
 ## NOT_TESTED checks in the latest run (`52102021894`)
 
 - `construction.physical.placement`: needs a runnable WorldEdit or FAWE for Paper 1.21.11 on Java 21. Not installed.
-- `sentinel.integration`: the plugin does not call Sentinel yet.
+- `sentinel.integration` is no longer NOT_TESTED: it is replaced by the `sentinel.autonomy.*` checks, which pass on Sentinel 2.9.4.
 - `skin.black.applied`: needs `skins.texture` and `skins.signature` set to a valid signed texture. None is configured or available offline.
 - `void-link.other-leader-isolated`: needs a second army in phase 2.
 
@@ -130,3 +130,19 @@ Not done in this milestone, in priority order:
 - The functional check text includes the full detail for every check, so failures are diagnosable from the check run.
 - Phase logs: `ft-log-phase<n>.txt` and `server-*/server-phase<n>.log`. Client log: `server-live/bot.log`.
 - The `FT-DIAG` timeline logging was removed in an earlier phase; restore failure details are logged per unit and are kept.
+
+
+## Sentinel architecture decision (Priority A)
+
+Sentinel 2.9.4 build 534 was read directly from the upstream source (master `96672f1b03`; build 534 is not tagged). The relevant facts:
+
+- `SentinelTrait` runs its own targeting, path requests (`pathTo`, return-to-path-point with `TeleportStuckAction`) and attacks (`SentinelAttackHelper.chase/tryAttack`). These cancellable events exist: `SentinelAttackEvent`, `SentinelChaseNewTargetEvent`, `SentinelWantsToPathEvent`, `SentinelChaseEndEvent`.
+- Sentinel also rewrites damage on both sides of a hit: outgoing melee is replaced by a weapon-table value (1 when unarmed), and incoming hits recalculate an armour reduction and zero some modifiers.
+
+Attempt 1 (`c69b85f`): attach a trait to every NULL NPC and veto Sentinel's attack, path and chase events for those NPCs. Result: the veto worked (the live probe recorded `chase=vetoed`), but 14 functional checks regressed (cross-army melee, projectile and explosion damage were 0).
+
+Attempt 2 (`888b6ea`): pin the trait's `damage` to `CombatManager.DAMAGE` and set `armor = 0`. Result: 10 regressions remained, with cross-army damage still 0.
+
+Decision (`a7664b9`): NULL NPCs do not carry a `SentinelTrait`. Autonomous Sentinel targeting is disabled, which is the documented fallback for a conflicting autonomous controller. The bridge keeps Sentinel detection, the version gate (2.9.4 only), and removal of any stale trait on create, restore and check. The veto listener was removed because nothing is left for it to act on.
+
+Limitations: Sentinel is not providing any targeting for NULL units. The exact damage path that zeroes victim-side hits was not isolated to one line, so the trait cannot be re-enabled without further live diagnosis.
