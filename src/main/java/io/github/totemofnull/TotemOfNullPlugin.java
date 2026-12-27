@@ -285,21 +285,26 @@ public final class TotemOfNullPlugin extends JavaPlugin {
             getLogger().warning("Stale NULL unit " + record.username() + " (NPC " + record.npcId() + " missing); removing record.");
             return;
         }
-        if (!npc.isSpawned()) {
-            Location location = record.location() == null ? null : record.location().toLocation();
-            if (location != null) {
-                // Without a nearby player the chunk stays unloaded and Citizens cannot spawn the unit into it.
-                // A plugin ticket keeps the chunk loaded for the lifetime of the restored unit.
-                Chunk chunk = location.getWorld().getChunkAt(location);
-                chunk.addPluginChunkTicket(this);
-            }
-            if (location == null || !npc.spawn(location)) {
-                getLogger().warning("Could not respawn NULL unit " + record.username() + " (location="
-                        + record.location() + "); it will stay despawned.");
+        // Citizens can report isSpawned() == true for an NPC whose entity does not exist yet (its chunk is not
+        // loaded). The entity itself is the reliable signal, so spawning is decided by its presence.
+        Location location = record.location() == null ? npc.getStoredLocation() : record.location().toLocation();
+        if (npc.getEntity() == null) {
+            if (location == null) {
+                getLogger().warning("NULL unit " + record.username() + " has no location; it stays despawned.");
+            } else {
+                // Without a nearby player the chunk stays unloaded. A plugin ticket keeps it loaded for the unit's life.
+                location.getWorld().getChunkAt(location).addPluginChunkTicket(this);
+                if (npc.isSpawned()) {
+                    npc.despawn();
+                }
+                if (!npc.spawn(location)) {
+                    getLogger().warning("Could not respawn NULL unit " + record.username() + " at " + location
+                            + "; it stays despawned.");
+                }
             }
         }
         getLogger().info("Restored NULL unit " + record.username() + " (NPC " + record.npcId() + ", "
-                + record.rank() + ") spawned=" + npc.isSpawned());
+                + record.rank() + ") entity=" + (npc.getEntity() != null));
         if (!npc.getName().equals(record.username())) {
             npc.setName(record.username());
         }
