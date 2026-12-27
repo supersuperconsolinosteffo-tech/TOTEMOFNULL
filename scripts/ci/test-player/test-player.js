@@ -9,7 +9,7 @@
 //
 // Usage: node test-player.js --host 127.0.0.1 --port 25565 --username FtLeader --dir <control-dir>
 // Control files in <dir>: bot-cmd.json (written by the harness), bot-ack.json (written here).
-// Actions: status | chat | attackNearest | quit
+// Actions: status | chat | attackNearest | walk | quit
 // The process exits when the connection ends, or when the harness sends quit.
 
 const fs = require('fs');
@@ -113,6 +113,22 @@ function attackNearest(cmd) {
   swing();
 }
 
+// Holds the forward movement key for `ms` milliseconds, facing `yaw` degrees (Minecraft convention: yaw 0 faces +z,
+// yaw -90 faces +x). The client really moves; the server then reports the new position through its own packets.
+function walk(cmd) {
+  const yaw = (Number(cmd.yaw) || 0) * Math.PI / 180;
+  const ms = Math.max(100, Math.min(Number(cmd.ms) || 1000, 10000));
+  const before = snapshot();
+  bot.look(yaw, 0, true);
+  bot.setControlState('sprint', false);
+  bot.setControlState('forward', true);
+  setTimeout(() => {
+    bot.setControlState('forward', false);
+    ack(cmd.id, true, `walked ${ms} ms at yaw ${cmd.yaw}`, { before, snapshot: snapshot() });
+    busy = false;
+  }, ms);
+}
+
 function handle(cmd) {
   switch (cmd.action) {
     case 'status':
@@ -123,6 +139,8 @@ function handle(cmd) {
       return ack(cmd.id, true, `sent ${cmd.text}`, { snapshot: snapshot() });
     case 'attackNearest':
       return attackNearest(cmd);
+    case 'walk':
+      return walk(cmd);
     case 'quit':
       ack(cmd.id, true, 'quitting', { snapshot: snapshot() });
       ended = true;
@@ -154,8 +172,8 @@ function poll() {
   } catch (e) {
     ack(cmd.id, false, `exception: ${e && e.message}`);
   }
-  // attackNearest completes asynchronously; release the lock when its ack is written.
-  if (cmd.action !== 'attackNearest') {
+  // attackNearest and walk complete asynchronously; release the lock when their ack is written.
+  if (cmd.action !== 'attackNearest' && cmd.action !== 'walk') {
     busy = false;
   } else {
     const wait = setInterval(() => {

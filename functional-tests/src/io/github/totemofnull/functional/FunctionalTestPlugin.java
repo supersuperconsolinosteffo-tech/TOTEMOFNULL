@@ -60,6 +60,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -146,6 +148,14 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 }
                 case 5 -> {
                     phaseLive();
+                    return;
+                }
+                case 6 -> {
+                    phaseBehaviour();
+                    return;
+                }
+                case 7 -> {
+                    phaseBehaviourRestart();
                     return;
                 }
                 default -> check("phase.known", false, "unknown phase " + phase);
@@ -1264,4 +1274,720 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         checks++;
         getLogger().info("FT|" + phase + "|" + name + "|NOT_TESTED|" + reason);
     }
+
+    // ---------------------------------------------------------------- live behaviour (phases 6 and 7)
+
+    /*
+     * Phase 6 runs the FOLLOW, PASSIVE, REGROUP, GUARD and combat-interruption scenarios with the real client on a fresh
+     * server, then leaves the army in GUARD and stops the server. Phase 7 starts a new server on the same data directory,
+     * restores the army, and checks that mode, guard point and guard behaviour survived the restart.
+     * Every assertion reads server-side positions, Citizens entities, army state, or Bukkit damage events.
+     * Positions are sampled over time and compared with tolerances; a navigation target is never accepted as proof.
+     */
+    private static final String GUARD_FILE = "guard-expected.txt";
+    /** Base position of the leader; the first east walk crosses the chunk boundary at x = 96. */
+    private static final double BASE_X = 90.5;
+    private static final double BASE_Z = 0.5;
+    /** Default guard radius (config: army.guard-radius). The live army is created with default configuration. */
+    private static final double GUARD_RADIUS = 12.0;
+    /** Largest distance from the leader a following unit may have once it has settled. */
+    private static final double KEEP_UP_LIMIT = 8.0;
+
+    /** One scenario step. It must call {@code next} exactly once, possibly later, from a scheduled task. */
+    private interface Step {
+        void run(Runnable next);
+    }
+
+    private final Map<String, Object> memo = new java.util.HashMap<>();
+
+    private void runSteps(List<Step> steps, int index, Runnable done) {
+        if (index >= steps.size()) {
+            done.run();
+            return;
+        }
+        guarded(() -> steps.get(index).run(() -> runSteps(steps, index + 1, done)));
+    }
+
+    /** Runs a scenario action and turns an unexpected exception into one FAIL, then ends the phase. */
+    private void guarded(Runnable action) {
+        try {
+            action.run();
+        } catch (RuntimeException ex) {
+            check("behaviour.unexpected-exception", false, ex.toString());
+            finishSuite();
+        }
+    }
+
+    private Step pause(int ticks) {
+        return next -> waitTicks(() -> false, ticks, next);
+    }
+
+    /** Runs a verification body (which records checks), then continues. */
+    private static Step verify(Runnable body) {
+        return next -> {
+            body.run();
+            next.run();
+        };
+    }
+
+    /** Waits until the condition holds or the limit passes, then runs the verification body. */
+    private Step waitThen(BooleanSupplier condition, int maxTicks, Runnable body) {
+        return next -> waitTicks(condition, maxTicks, () -> {
+            body.run();
+            next.run();
+        });
+    }
+
+    /** Sends a chat line through the real client. The line is a real command packet. */
+    private Step say(String tag, String text) {
+        return next -> {
+            try {
+                long id = sendBot("chat", ",\"text\":\"" + text + "\"");
+                awaitAck(id, 100, "behaviour.command-sent." + tag, ack -> next.run());
+            } catch (IOException ex) {
+                check("behaviour.command-sent." + tag, false, ex.toString());
+                finishSuite();
+            }
+        };
+    }
+
+    /** The client holds the forward key for {@code ms} milliseconds at {@code yaw} degrees. */
+    private Step walk(String tag, double yaw, int ms) {
+        return next -> {
+            try {
+                long id = sendBot("walk", ",\"yaw\":" + yaw + ",\"ms\":" + ms);
+                awaitAck(id, ms / 50 + 200, "behaviour.walk-sent." + tag, ack -> next.run());
+            } catch (IOException ex) {
+                check("behaviour.walk-sent." + tag, false, ex.toString());
+                finishSuite();
+            }
+        };
+    }
+
+    /** The client swings at the nearest zombie with real attack packets. */
+    private Step leaderAttacks(String tag, int times) {
+        return next -> {
+            try {
+                long id = sendBot("attackNearest", ",\"target\":\"zombie\",\"times\":" + times
+                        + ",\"range\":3.5,\"intervalMs\":700");
+                awaitAck(id, 600, "behaviour.leader-attack-sent." + tag, ack -> next.run());
+            } catch (IOException ex) {
+                check("behaviour.leader-attack-sent." + tag, false, ex.toString());
+                finishSuite();
+            }
+        };
+    }
+
+    private Player livePlayer() {
+        return Bukkit.getPlayerExact(BOT_NAME);
+    }
+
+    private Location leaderNow() {
+        Player p = livePlayer();
+        return p == null ? null : p.getLocation();
+    }
+
+    private Army liveArmy() {
+        Player p = livePlayer();
+        return p == null ? null : host.armies().armyOfLeader(p.getUniqueId()).orElse(null);
+    }
+
+    /** Current server-side location of every unit of the army, keyed by the unit's internal id. */
+    private Map<UUID, Location> unitLocations(Army army) {
+        Map<UUID, Location> out = new LinkedHashMap<>();
+        if (army != null) {
+            for (Bot bot : army.bots()) {
+                Location at = host.armies().locationOf(bot);
+                if (at != null) {
+                    out.put(bot.id(), at.clone());
+                }
+            }
+        }
+        return out;
+    }
+
+    private static double distance(Location a, Location b) {
+        return a == null || b == null || a.getWorld() != b.getWorld() ? Double.MAX_VALUE : a.distance(b);
+    }
+
+    /** Smallest displacement of any unit between two samples. Units missing from either sample count as 0. */
+    private static double minDisplacement(Map<UUID, Location> before, Map<UUID, Location> now) {
+        double min = Double.MAX_VALUE;
+        for (Map.Entry<UUID, Location> e : now.entrySet()) {
+            Location start = before.get(e.getKey());
+            min = Math.min(min, start == null ? 0.0 : distance(start, e.getValue()));
+        }
+        return min == Double.MAX_VALUE ? 0.0 : min;
+    }
+
+    private static double maxDisplacement(Map<UUID, Location> before, Map<UUID, Location> now) {
+        double max = 0.0;
+        for (Map.Entry<UUID, Location> e : now.entrySet()) {
+            Location start = before.get(e.getKey());
+            if (start != null) {
+                max = Math.max(max, distance(start, e.getValue()));
+            }
+        }
+        return max;
+    }
+
+    /** Smallest distance between any two units. Below one block, units are stacking. */
+    private static double minSpacing(Collection<Location> spots) {
+        List<Location> list = new ArrayList<>(spots);
+        double min = Double.MAX_VALUE;
+        for (int i = 0; i < list.size(); i++) {
+            for (int j = i + 1; j < list.size(); j++) {
+                min = Math.min(min, distance(list.get(i), list.get(j)));
+            }
+        }
+        return min == Double.MAX_VALUE ? Double.MAX_VALUE : min;
+    }
+
+    private static double maxDistanceFrom(Location from, Collection<Location> spots) {
+        double max = 0.0;
+        for (Location l : spots) {
+            max = Math.max(max, distance(from, l));
+        }
+        return max;
+    }
+
+    private static double avgDistanceFrom(Location from, Collection<Location> spots) {
+        if (spots.isEmpty()) {
+            return Double.MAX_VALUE;
+        }
+        double sum = 0.0;
+        for (Location l : spots) {
+            sum += distance(from, l);
+        }
+        return sum / spots.size();
+    }
+
+    private static String fmt(double d) {
+        return d == Double.MAX_VALUE ? "n/a" : String.format(java.util.Locale.ROOT, "%.2f", d);
+    }
+
+    private static boolean allUnits(Army army, BotState state) {
+        return army != null && !army.bots().isEmpty() && army.bots().stream().allMatch(b -> b.state() == state);
+    }
+
+    private static boolean anyUnit(Army army, BotState state) {
+        return army != null && army.bots().stream().anyMatch(b -> b.state() == state);
+    }
+
+    private long unitHitsOn(UUID victim) {
+        return countDamage(r -> r.fromUnit() && !r.cancelled() && r.victim().equals(victim));
+    }
+
+    private Zombie spawnZombie(Location at, boolean ai) {
+        return at.getWorld().spawn(at, Zombie.class, z -> {
+            z.setAI(ai);
+            z.setPersistent(true);
+            if (!ai) {
+                // A stationary target that survives the whole exchange, so the test does not depend on killing it.
+                z.setMaxHealth(200.0);
+                z.setHealth(200.0);
+            }
+        });
+    }
+
+    private void resetControlFiles() {
+        try {
+            Files.deleteIfExists(controlFile("bot-ack.json"));
+            Files.deleteIfExists(controlFile("bot-cmd.json"));
+        } catch (IOException ex) {
+            check("behaviour.control-files.reset", false, ex.toString());
+            finishSuite();
+        }
+    }
+
+    /** Waits for the client to join as a real Player, grants operator rights, then runs the scenario. */
+    private void awaitLivePlayer(Consumer<Player> then) {
+        waitTicks(() -> livePlayer() != null, 2400, () -> {
+            Player bot = livePlayer();
+            check("behaviour.bot.joined-as-real-player", bot != null, bot == null
+                    ? "no client named " + BOT_NAME + " joined within 120 s"
+                    : "Player " + bot.getName() + " uuid=" + bot.getUniqueId());
+            if (bot == null) {
+                finishSuite();
+                return;
+            }
+            bot.setOp(true);
+            then.accept(bot);
+        });
+    }
+
+    private void phaseBehaviour() {
+        Bukkit.getPluginManager().registerEvents(new LiveDamageRecorder(), this);
+        resetControlFiles();
+        awaitLivePlayer(bot -> runSteps(behaviourSteps(bot), 0, this::finishSuite));
+    }
+
+    private List<Step> behaviourSteps(Player bot) {
+        List<Step> s = new ArrayList<>();
+        s.add(verify(() -> {
+            World world = bot.getWorld();
+            int y = world.getHighestBlockYAt((int) BASE_X, (int) BASE_Z) + 1;
+            bot.teleport(new Location(world, BASE_X, y, BASE_Z));
+        }));
+        s.add(pause(60));
+
+        // Four units are spawned through the real chat command.
+        s.add(say("spawn", "/null spawn 4 soldier"));
+        s.add(waitThen(() -> liveArmy() != null && liveArmy().bots().size() == 4, 400, () -> {
+            Army army = liveArmy();
+            int units = army == null ? 0 : army.bots().size();
+            boolean spawned = army != null && army.bots().stream().allMatch(b -> {
+                NPC npc = CitizensAPI.getNPCRegistry().getById(b.npcId());
+                return npc != null && npc.isSpawned();
+            });
+            check("behaviour.follow.units-spawned", units == 4 && spawned, "units=" + units + " allSpawned=" + spawned);
+        }));
+        s.add(say("follow", "/null follow"));
+        s.add(pause(100));
+
+        // A. FOLLOW: real movement, spacing, leader movement, re-path, and a chunk crossing.
+        s.add(verify(() -> {
+            memo.put("p0", unitLocations(liveArmy()));
+            memo.put("l0", leaderNow().clone());
+        }));
+        s.add(walk("east", -90, 3000));
+        s.add(pause(140));
+        s.add(verify(this::checkFollowFirstWalk));
+        s.add(verify(() -> memo.put("p1", unitLocations(liveArmy()))));
+        s.add(walk("north", 180, 2000));
+        s.add(pause(100));
+        s.add(verify(this::checkFollowRepath));
+
+        // B. PASSIVE: hold position, no follow, regroup, and the combat rules that apply to PASSIVE units.
+        s.add(say("passive", "/null passive"));
+        s.add(pause(40));
+        s.add(verify(() -> {
+            memo.put("pp", unitLocations(liveArmy()));
+            memo.put("lp", leaderNow().clone());
+        }));
+        s.add(walk("south", 0, 2500));
+        s.add(pause(120));
+        s.add(verify(this::checkPassiveHold));
+        s.add(verify(() -> memo.put("pr", unitLocations(liveArmy()))));
+        s.add(say("regroup", "/null regroup"));
+        s.add(waitThen(() -> anyUnit(liveArmy(), BotState.REGROUP), 200, () -> { }));
+        s.add(waitThen(() -> allUnits(liveArmy(), BotState.PASSIVE), 600, this::checkRegroup));
+        // The leader attacks a hostile mob while the army is PASSIVE: no unit may assist.
+        s.add(verify(this::spawnPassiveLeaderTargetZombie));
+        s.add(leaderAttacks("passive", 3));
+        s.add(waitThen(() -> leaderHitsOn((UUID) memo.get("zid")) > 0, 300, this::checkLeaderAttackedWhilePassive));
+        s.add(pause(200));
+        s.add(verify(this::checkPassiveNoAssist));
+        s.add(verify(this::removeCombatZombie));
+        // A PASSIVE unit that is directly attacked defends only itself, then holds position again.
+        s.add(verify(this::spawnSelfDefenseZombie));
+        s.add(verify(this::damageDefenderWithZombie));
+        s.add(waitThen(() -> defenderHitsMob() > 0, 300, this::checkSelfDefense));
+        s.add(pause(60));
+        s.add(verify(this::removeCombatZombie));
+        s.add(waitThen(() -> allUnits(liveArmy(), BotState.PASSIVE), 300, this::checkDefenderReturnsToHold));
+
+        // C. FOLLOW resumes after PASSIVE.
+        s.add(say("follow-again", "/null follow"));
+        s.add(pause(60));
+        s.add(verify(() -> memo.put("pc", unitLocations(liveArmy()))));
+        s.add(walk("east", -90, 2000));
+        s.add(pause(120));
+        s.add(verify(this::checkFollowResumes));
+
+        // D. Combat interrupts FOLLOW; the army returns to FOLLOW afterwards.
+        s.add(verify(this::spawnCombatZombieForFollow));
+        s.add(leaderAttacks("follow", 3));
+        s.add(waitThen(() -> unitHitsOn(((UUID) memo.get("zid"))) > 0, 400, this::checkFollowCombatHits));
+        s.add(verify(this::removeCombatZombie));
+        s.add(waitThen(() -> !anyUnit(liveArmy(), BotState.COMBAT), 300, this::checkCombatReleased));
+        s.add(verify(() -> memo.put("pd", unitLocations(liveArmy()))));
+        s.add(walk("east", -90, 2000));
+        s.add(pause(120));
+        s.add(verify(this::checkFollowAfterCombat));
+
+        // E. GUARD: real area control, defence inside the area, no pursuit outside it.
+        s.add(say("guard", "/null guard"));
+        s.add(verify(() -> memo.put("g", leaderNow().clone())));
+        s.add(pause(60));
+        s.add(walk("west", 90, 3000));
+        s.add(pause(140));
+        s.add(verify(this::checkGuardHoldsArea));
+        s.add(walk("east", -90, 3000));
+        s.add(pause(60));
+        s.add(verify(this::spawnGuardInsideZombie));
+        s.add(waitThen(() -> unitHitsOn((UUID) memo.get("zid")) > 0, 400, this::checkGuardDefendsInside));
+        s.add(verify(this::removeCombatZombie));
+        s.add(waitThen(() -> !anyUnit(liveArmy(), BotState.COMBAT), 300, this::checkGuardReturnsAfterCombat));
+        s.add(walk("west", 90, 3000));
+        s.add(pause(60));
+        s.add(verify(this::spawnGuardOutsideZombie));
+        s.add(waitThen(() -> zombieHitsLeader((UUID) memo.get("zid")) > 0, 300, () -> { }));
+        s.add(pause(40));
+        s.add(verify(this::checkGuardNoPursuit));
+        s.add(verify(this::removeCombatZombie));
+
+        // F. A mode change cancels guard navigation: units follow the leader again.
+        s.add(say("follow-cancels-guard", "/null follow"));
+        s.add(pause(160));
+        s.add(verify(this::checkFollowCancelsGuard));
+
+        // G. Guard again at the current position; the guard point is saved for the restart phase.
+        s.add(say("guard-again", "/null guard"));
+        s.add(pause(100));
+        s.add(verify(this::checkGuardReassigned));
+        return s;
+    }
+
+    private void checkFollowFirstWalk() {
+        Army army = liveArmy();
+        Map<UUID, Location> before = castMap("p0");
+        Location l0 = (Location) memo.get("l0");
+        Location leader = leaderNow();
+        Map<UUID, Location> now = unitLocations(army);
+        double leaderMoved = distance(l0, leader);
+        check("behaviour.follow.leader-moved", leaderMoved >= 8.0, "leaderMoved=" + fmt(leaderMoved));
+        double minMoved = minDisplacement(before, now);
+        check("behaviour.follow.units-moved-measurably", now.size() == 4 && minMoved >= 3.0,
+                "units=" + now.size() + " minDisplacement=" + fmt(minMoved));
+        double spacing = minSpacing(now.values());
+        check("behaviour.follow.no-stacking", spacing >= 1.0, "minSpacing=" + fmt(spacing));
+        double far = maxDistanceFrom(leader, now.values());
+        check("behaviour.follow.units-keep-up", far <= KEEP_UP_LIMIT, "maxDistanceToLeader=" + fmt(far));
+        boolean crossed = (l0.getBlockX() >> 4) != (leader.getBlockX() >> 4);
+        check("behaviour.follow.continues-after-chunk-crossing", crossed && far <= KEEP_UP_LIMIT,
+                "chunkCrossed=" + crossed + " maxDistanceToLeader=" + fmt(far));
+    }
+
+    private void checkFollowRepath() {
+        Map<UUID, Location> p1 = castMap("p1");
+        Map<UUID, Location> now = unitLocations(liveArmy());
+        Location leader = leaderNow();
+        double avgZBefore = avgZ(p1.values());
+        double avgZNow = avgZ(now.values());
+        double far = maxDistanceFrom(leader, now.values());
+        check("behaviour.follow.repath-after-second-move", avgZBefore - avgZNow >= 1.5 && far <= KEEP_UP_LIMIT,
+                "averageZ " + fmt(avgZBefore) + " -> " + fmt(avgZNow) + " maxDistanceToLeader=" + fmt(far));
+    }
+
+    private void checkPassiveHold() {
+        Army army = liveArmy();
+        Map<UUID, Location> pp = castMap("pp");
+        Map<UUID, Location> now = unitLocations(army);
+        double leaderMoved = distance((Location) memo.get("lp"), leaderNow());
+        double maxMoved = maxDisplacement(pp, now);
+        check("behaviour.passive.leader-moved", leaderMoved >= 4.0, "leaderMoved=" + fmt(leaderMoved));
+        check("behaviour.passive.units-hold-position", maxMoved <= 0.75, "maxUnitDisplacement=" + fmt(maxMoved));
+        check("behaviour.passive.configured-mode-kept", allUnits(army, BotState.PASSIVE)
+                && army.mode() == BotState.PASSIVE, "states PASSIVE=" + allUnits(army, BotState.PASSIVE));
+    }
+
+    private void checkRegroup() {
+        Army army = liveArmy();
+        Map<UUID, Location> pr = castMap("pr");
+        Map<UUID, Location> now = unitLocations(army);
+        double minTravel = minDisplacement(pr, now);
+        double spacing = minSpacing(now.values());
+        double far = maxDistanceFrom(leaderNow(), now.values());
+        check("behaviour.regroup.distant-units-travel", minTravel >= 3.0, "minTravel=" + fmt(minTravel));
+        check("behaviour.regroup.spacing", spacing >= 1.0, "minSpacing=" + fmt(spacing));
+        check("behaviour.regroup.arrival-restores-configured-mode", far <= KEEP_UP_LIMIT && allUnits(army, BotState.PASSIVE),
+                "maxDistanceToLeader=" + fmt(far) + " PASSIVE=" + allUnits(army, BotState.PASSIVE));
+    }
+
+    private void spawnPassiveLeaderTargetZombie() {
+        Zombie zombie = spawnZombie(leaderNow().add(2, 0, 0), false);
+        memo.put("zid", zombie.getUniqueId());
+        memo.put("zombie", zombie);
+    }
+
+    private long leaderHitsOn(UUID victim) {
+        return countDamage(r -> r.fromLeader() && !r.cancelled() && r.victim().equals(victim));
+    }
+
+    private void checkLeaderAttackedWhilePassive() {
+        check("behaviour.passive.leader-attacks-hostile", leaderHitsOn((UUID) memo.get("zid")) > 0,
+                "leader hits on the mob=" + leaderHitsOn((UUID) memo.get("zid")));
+    }
+
+    private void checkPassiveNoAssist() {
+        UUID zid = (UUID) memo.get("zid");
+        Army army = liveArmy();
+        long assists = unitHitsOn(zid);
+        check("behaviour.passive.no-assist-on-leader-attack", assists == 0 && !anyUnit(army, BotState.COMBAT),
+                "unit hits on the mob=" + assists + " units in COMBAT=" + anyUnit(army, BotState.COMBAT));
+    }
+
+    private void spawnSelfDefenseZombie() {
+        Army army = liveArmy();
+        Bot defender = army.bots().iterator().next();
+        NPC npc = host.armies().npc(defender);
+        Location at = npc.getEntity().getLocation().clone().add(1.5, 0, 0);
+        Zombie zombie = spawnZombie(at, false);
+        memo.put("zid", zombie.getUniqueId());
+        memo.put("zombie", zombie);
+        memo.put("defenderBot", defender.id());
+        memo.put("defenderEntity", npc.getEntity().getUniqueId());
+        memo.put("defenderStart", npc.getEntity().getLocation().clone());
+    }
+
+    /** The defender is hit through the Bukkit damage API with the zombie as source, so the real listeners run. */
+    private void damageDefenderWithZombie() {
+        Army army = liveArmy();
+        UUID defenderBot = (UUID) memo.get("defenderBot");
+        Bot defender = army.bot(defenderBot);
+        LivingEntity body = (LivingEntity) host.armies().npc(defender).getEntity();
+        body.damage(4.0, (Zombie) memo.get("zombie"));
+    }
+
+    private long defenderHitsMob() {
+        UUID entity = (UUID) memo.get("defenderEntity");
+        UUID zid = (UUID) memo.get("zid");
+        return countDamage(r -> r.damager().equals(entity) && r.victim().equals(zid) && !r.cancelled());
+    }
+
+    private void checkSelfDefense() {
+        UUID entity = (UUID) memo.get("defenderEntity");
+        UUID zid = (UUID) memo.get("zid");
+        long defenderHits = defenderHitsMob();
+        long othersHits = countDamage(r -> r.fromUnit() && !r.damager().equals(entity) && r.victim().equals(zid));
+        check("behaviour.passive.self-defense-hits", defenderHits > 0,
+                "defender hits=" + defenderHits + " defender was damaged by the mob="
+                        + countDamage(r -> r.victim().equals(entity) && r.damager().equals(zid)));
+        check("behaviour.passive.defender-only", othersHits == 0, "other units' hits on the mob=" + othersHits);
+    }
+
+    private void checkDefenderReturnsToHold() {
+        Army army = liveArmy();
+        Map<UUID, Location> now = unitLocations(army);
+        Location start = (Location) memo.get("defenderStart");
+        Location at = now.get((UUID) memo.get("defenderBot"));
+        double moved = distance(start, at);
+        check("behaviour.passive.returns-to-hold", allUnits(army, BotState.PASSIVE) && moved <= 4.0,
+                "PASSIVE=" + allUnits(army, BotState.PASSIVE) + " defender displacement=" + fmt(moved));
+    }
+
+    private void checkFollowResumes() {
+        Army army = liveArmy();
+        Map<UUID, Location> pc = castMap("pc");
+        Map<UUID, Location> now = unitLocations(army);
+        double minMoved = minDisplacement(pc, now);
+        double far = maxDistanceFrom(leaderNow(), now.values());
+        check("behaviour.resume.units-follow-again", allUnits(army, BotState.FOLLOW) && minMoved >= 2.0,
+                "minDisplacement=" + fmt(minMoved) + " FOLLOW=" + allUnits(army, BotState.FOLLOW));
+        check("behaviour.resume.units-keep-up", far <= KEEP_UP_LIMIT, "maxDistanceToLeader=" + fmt(far));
+    }
+
+    private void spawnCombatZombieForFollow() {
+        Zombie zombie = spawnZombie(leaderNow().add(2, 0, 0), false);
+        memo.put("zid", zombie.getUniqueId());
+        memo.put("zombie", zombie);
+    }
+
+    private void checkFollowCombatHits() {
+        UUID zid = (UUID) memo.get("zid");
+        long hits = unitHitsOn(zid);
+        check("behaviour.combat.units-assist-during-follow", hits > 0, "unit hits on the mob=" + hits
+                + " armyEngaged=" + (liveArmy() != null && liveArmy().target() != null));
+    }
+
+    private void removeCombatZombie() {
+        Object z = memo.remove("zombie");
+        if (z instanceof Zombie zombie && !zombie.isDead()) {
+            zombie.remove();
+        }
+    }
+
+    private void checkCombatReleased() {
+        check("behaviour.combat.released-after-target-removed", !anyUnit(liveArmy(), BotState.COMBAT),
+                "units in COMBAT=" + (liveArmy() == null ? -1 : liveArmy().bots().stream()
+                        .filter(b -> b.state() == BotState.COMBAT).count()));
+    }
+
+    private void checkFollowAfterCombat() {
+        Army army = liveArmy();
+        Map<UUID, Location> pd = castMap("pd");
+        Map<UUID, Location> now = unitLocations(army);
+        double minMoved = minDisplacement(pd, now);
+        double far = maxDistanceFrom(leaderNow(), now.values());
+        check("behaviour.combat.follow-resumes-after-combat", allUnits(army, BotState.FOLLOW)
+                && minMoved >= 2.0 && far <= KEEP_UP_LIMIT,
+                "FOLLOW=" + allUnits(army, BotState.FOLLOW) + " minDisplacement=" + fmt(minMoved)
+                        + " maxDistanceToLeader=" + fmt(far));
+    }
+
+    private void spawnGuardInsideZombie() {
+        Location g = (Location) memo.get("g");
+        Zombie zombie = spawnZombie(g.clone().add(4, 0, 0), true);
+        memo.put("zid", zombie.getUniqueId());
+        memo.put("zombie", zombie);
+    }
+
+    private void spawnGuardOutsideZombie() {
+        Location leader = leaderNow();
+        Zombie zombie = spawnZombie(leader.clone().add(-3, 0, 0), true);
+        memo.put("zid", zombie.getUniqueId());
+        memo.put("zombie", zombie);
+    }
+
+    private void checkGuardHoldsArea() {
+        Army army = liveArmy();
+        Location g = (Location) memo.get("g");
+        Map<UUID, Location> now = unitLocations(army);
+        double far = maxDistanceFrom(g, now.values());
+        double fromLeader = avgDistanceFrom(leaderNow(), now.values());
+        check("behaviour.guard.units-hold-guard-area", far <= GUARD_RADIUS + 1.0,
+                "max distance from guard point=" + fmt(far) + " radius=" + fmt(GUARD_RADIUS));
+        check("behaviour.guard.units-do-not-follow-leader", fromLeader >= 6.0,
+                "average distance to leader=" + fmt(fromLeader));
+    }
+
+    private void checkGuardDefendsInside() {
+        UUID zid = (UUID) memo.get("zid");
+        long hits = unitHitsOn(zid);
+        long leaderHitByZombie = zombieHitsLeader(zid);
+        check("behaviour.guard.defends-inside-area", hits > 0,
+                "unit hits=" + hits + " zombie hits on leader=" + leaderHitByZombie);
+    }
+
+    private void checkGuardReturnsAfterCombat() {
+        Army army = liveArmy();
+        Location g = (Location) memo.get("g");
+        double far = maxDistanceFrom(g, unitLocations(army).values());
+        check("behaviour.guard.returns-to-guard-after-combat",
+                allUnits(army, BotState.GUARD) && far <= GUARD_RADIUS + 1.0,
+                "GUARD=" + allUnits(army, BotState.GUARD) + " maxDistanceFromGuard=" + fmt(far));
+    }
+
+    private void checkGuardNoPursuit() {
+        Army army = liveArmy();
+        Location g = (Location) memo.get("g");
+        UUID zid = (UUID) memo.get("zid");
+        long hits = unitHitsOn(zid);
+        double far = maxDistanceFrom(g, unitLocations(army).values());
+        check("behaviour.guard.no-pursuit-outside-area", hits == 0,
+                "unit hits on the mob outside the area=" + hits + " leaderHitByMob=" + zombieHitsLeader(zid));
+        check("behaviour.guard.units-stay-in-area-outside-threat", far <= GUARD_RADIUS + 1.0,
+                "maxDistanceFromGuard=" + fmt(far));
+    }
+
+    private void checkFollowCancelsGuard() {
+        Army army = liveArmy();
+        double far = maxDistanceFrom(leaderNow(), unitLocations(army).values());
+        check("behaviour.guard.follow-cancels-guard", allUnits(army, BotState.FOLLOW) && far <= KEEP_UP_LIMIT,
+                "FOLLOW=" + allUnits(army, BotState.FOLLOW) + " maxDistanceToLeader=" + fmt(far));
+    }
+
+    private void checkGuardReassigned() {
+        Army army = liveArmy();
+        Location guard = army == null ? null : army.guardPoint();
+        double far = guard == null ? Double.MAX_VALUE : maxDistanceFrom(guard, unitLocations(army).values());
+        check("behaviour.guard.reassigned-holds-area", guard != null && far <= GUARD_RADIUS + 1.0
+                && allUnits(army, BotState.GUARD), "maxDistanceFromGuard=" + fmt(far));
+        if (guard != null) {
+            try {
+                Files.writeString(controlFile(GUARD_FILE), guard.getWorld().getName() + " " + guard.getX() + " "
+                        + guard.getY() + " " + guard.getZ(), StandardCharsets.UTF_8);
+            } catch (IOException ex) {
+                check("behaviour.guard.saved-for-restart", false, ex.toString());
+            }
+        }
+    }
+
+    private long zombieHitsLeader(UUID zombie) {
+        Player p = livePlayer();
+        if (p == null) {
+            return 0;
+        }
+        return countDamage(r -> r.damager().equals(zombie) && r.victim().equals(p.getUniqueId()) && !r.cancelled());
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<UUID, Location> castMap(String key) {
+        return (Map<UUID, Location>) memo.getOrDefault(key, new LinkedHashMap<UUID, Location>());
+    }
+
+    private static double avgZ(Collection<Location> spots) {
+        if (spots.isEmpty()) {
+            return 0.0;
+        }
+        double sum = 0.0;
+        for (Location l : spots) {
+            sum += l.getZ();
+        }
+        return sum / spots.size();
+    }
+
+    /** Phase 7: a new server on the same data directory. The army must come back exactly as it was saved. */
+    private void phaseBehaviourRestart() {
+        Bukkit.getPluginManager().registerEvents(new LiveDamageRecorder(), this);
+        resetControlFiles();
+        awaitLivePlayer(bot -> {
+            Location expected = readGuardExpected();
+            List<Step> s = new ArrayList<>();
+            s.add(waitThen(() -> liveArmy() != null && liveArmy().bots().size() == 4, 600, () -> {
+                Army army = liveArmy();
+                check("behaviour.restart.army-restored", army != null && army.bots().size() == 4,
+                        "units=" + (army == null ? -1 : army.bots().size()));
+                if (army == null) {
+                    return;
+                }
+                check("behaviour.restart.mode-guard-restored", army.mode() == BotState.GUARD
+                        && army.bots().stream().allMatch(b -> b.mode() == BotState.GUARD), "armyMode=" + army.mode());
+                double drift = expected == null || army.guardPoint() == null ? Double.MAX_VALUE
+                        : distance(expected, army.guardPoint());
+                check("behaviour.restart.guard-point-restored", drift <= 0.5, "guard drift=" + fmt(drift));
+                long distinctNpcs = army.bots().stream().map(Bot::npcId).distinct().count();
+                boolean npcsAlive = army.bots().stream().allMatch(b -> {
+                    NPC npc = CitizensAPI.getNPCRegistry().getById(b.npcId());
+                    return npc != null;
+                });
+                check("behaviour.restart.units-restored-once", distinctNpcs == 4 && npcsAlive,
+                        "distinctNpcs=" + distinctNpcs + " allNpcsPresent=" + npcsAlive);
+            }));
+            s.add(walk("west", 90, 2500));
+            s.add(pause(140));
+            s.add(verify(() -> {
+                Army army = liveArmy();
+                if (army == null || expected == null) {
+                    check("behaviour.restart.guard-behaviour-restored", false, "army or guard point missing");
+                    return;
+                }
+                Map<UUID, Location> now = unitLocations(army);
+                double far = maxDistanceFrom(expected, now.values());
+                double fromLeader = avgDistanceFrom(leaderNow(), now.values());
+                check("behaviour.restart.guard-behaviour-restored", far <= GUARD_RADIUS + 1.0 && fromLeader >= 6.0
+                                && allUnits(army, BotState.GUARD),
+                        "maxDistanceFromGuard=" + fmt(far) + " averageDistanceToLeader=" + fmt(fromLeader));
+            }));
+            s.add(verify(this::cleanupRestartArmy));
+            runSteps(s, 0, this::finishSuite);
+        });
+    }
+
+    private Location readGuardExpected() {
+        try {
+            String[] parts = Files.readString(controlFile(GUARD_FILE), StandardCharsets.UTF_8).trim().split(" ");
+            World world = Bukkit.getWorld(parts[0]);
+            return new Location(world, Double.parseDouble(parts[1]), Double.parseDouble(parts[2]),
+                    Double.parseDouble(parts[3]));
+        } catch (IOException | RuntimeException ex) {
+            check("behaviour.restart.expected-guard-readable", false, ex.toString());
+            return null;
+        }
+    }
+
+    private void cleanupRestartArmy() {
+        Army army = liveArmy();
+        if (army == null) {
+            check("behaviour.cleanup.army-removed", false, "no army to remove");
+            return;
+        }
+        List<Integer> npcIds = army.bots().stream().map(Bot::npcId).toList();
+        host.armies().destroyArmy(army);
+        boolean npcsGone = npcIds.stream().allMatch(id -> CitizensAPI.getNPCRegistry().getById(id) == null);
+        check("behaviour.cleanup.army-removed", npcsGone && host.armies().armyOfLeader(livePlayer().getUniqueId()).isEmpty(),
+                "npcsGone=" + npcsGone);
+    }
+
 }

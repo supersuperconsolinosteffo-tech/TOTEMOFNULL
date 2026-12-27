@@ -185,4 +185,8 @@ jobs:
             server-live/bot.log
             server-live/plugins/TotemOfNull/config.yml
             server-live/plugins/TotemOfNullFunctionalTest/
+            server-behaviour/server-phase*.log
+            server-behaviour/plugins/TotemOfNull/config.yml
+            server-behaviour/plugins/TotemOfNull/data/
+            server-behaviour/plugins/TotemOfNullFunctionalTest/
           if-no-files-found: warn

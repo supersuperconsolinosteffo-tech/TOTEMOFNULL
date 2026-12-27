@@ -8,6 +8,9 @@
 #     4. config changed to inter-army-hostility: false; two fresh armies; isolation checks with hostility OFF; stop.
 #   Phase 5 runs on a fresh directory (server-live/) with a real client (scripts/ci/test-player, Mineflayer over the
 #     Minecraft protocol). The client joins as a real Player; the harness drives it and checks server-side effects.
+#   Phase 6 runs on a fresh directory (server-behaviour/): FOLLOW, PASSIVE, REGROUP, combat interruption and GUARD with
+#     real movement samples; it leaves the army in GUARD and stops the server.
+#   Phase 7 restarts the same directory and checks that the army, its guard point and guard behaviour were restored.
 # Requires: server-deps/ (paper.jar, Citizens.jar, Sentinel.jar), target/TotemOfNull.jar, Maven, and for phase 5
 #   Node.js 22 with `npm ci` already run in scripts/ci/test-player.
 # Exit code is non-zero on any FAIL, a missing phase completion, a check-count mismatch, or a server that does not stop.
@@ -18,18 +21,28 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 1
 SERVER_MAIN="$ROOT/server-functional"
 SERVER_LIVE="$ROOT/server-live"
+SERVER_BEHAVIOUR="$ROOT/server-behaviour"
 PHASE_TIMEOUT="${PHASE_TIMEOUT:-300}"
 LIVE_TIMEOUT="${LIVE_TIMEOUT:-480}"
 RESULTS="$ROOT/functional-results.txt"
 SUMMARY="$ROOT/functional-summary.txt"
-PHASES="1 2 3 4 5"
+PHASES="1 2 3 4 5 6 7"
 CONFIG_MAIN="$SERVER_MAIN/plugins/TotemOfNull/config.yml"
 FAILED=0
 
 fail() { echo "::error title=functional::$1"; FAILED=1; }
 
 # Directory that holds a phase's server, log and plugin data.
-phase_dir() { if [ "$1" = "5" ]; then echo "$SERVER_LIVE"; else echo "$SERVER_MAIN"; fi; }
+phase_dir() {
+  case "$1" in
+    5) echo "$SERVER_LIVE" ;;
+    6|7) echo "$SERVER_BEHAVIOUR" ;;
+    *) echo "$SERVER_MAIN" ;;
+  esac
+}
+
+# Phases that run a real client.
+needs_client() { case "$1" in 5|6|7) return 0 ;; *) return 1 ;; esac; }
 
 [ -f server-deps/paper.jar ] || { fail "server-deps/paper.jar missing"; exit 1; }
 [ -f target/TotemOfNull.jar ] || { fail "target/TotemOfNull.jar missing; run mvn package first"; exit 1; }
@@ -93,6 +106,15 @@ run_phase() {
     prepare_server "$SERVER_LIVE"
     timeout="$LIVE_TIMEOUT"
   fi
+  if [ "$n" = "6" ]; then
+    # Fresh directory for the behaviour run; phase 7 reuses it so the restart restores what phase 6 saved.
+    prepare_server "$SERVER_BEHAVIOUR"
+    timeout="$LIVE_TIMEOUT"
+  fi
+  if [ "$n" = "7" ]; then
+    timeout="$LIVE_TIMEOUT"
+    [ -d "$SERVER_BEHAVIOUR/plugins/TotemOfNull/data" ] || fail "phase 7: no saved data from phase 6 in $SERVER_BEHAVIOUR"
+  fi
   echo "$n" > "$plugin_dir/phase"
   if [ "$n" = "4" ]; then
     # Phase 4 runs with inter-army hostility disabled. The config is written by the plugin on phase 1 start.
@@ -110,7 +132,7 @@ run_phase() {
     tail -f /dev/null | java -Xms1G -Xmx2G -jar paper.jar --nogui > "server-phase$n.log" 2>&1
   ) &
   local pid=$!
-  if [ "$n" = "5" ]; then
+  if needs_client "$n"; then
     if wait_for_port; then
       (
         cd "$ROOT" || exit 1
@@ -119,7 +141,7 @@ run_phase() {
       ) &
       BOT_PID=$!
     else
-      fail "phase 5: server port 25565 never opened"
+      fail "phase $n: server port 25565 never opened"
     fi
   fi
   local waited=0
