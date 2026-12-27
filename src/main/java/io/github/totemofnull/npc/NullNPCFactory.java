@@ -36,8 +36,8 @@ public final class NullNPCFactory {
         NPC npc = registry.createNPC(EntityType.PLAYER, username);
         // Citizens protects NPCs from damage by default. NULL units must take damage to take part in combat.
         npc.setProtected(false);
-        // Sentinel is configured before the spawn so its trait is in place from the first tick (no-op when inactive).
-        sentinel.attach(npc);
+        // NULL units never carry a Sentinel trait: Sentinel would compete with UnitNavigator and CombatManager.
+        sentinel.disableAutonomy(npc);
         if (!skins.applyBlackSkin(npc)) {
             log.warning("NULL unit " + username + " has no configured black skin; it uses the default skin until skins.texture/skins.signature are set.");
         }

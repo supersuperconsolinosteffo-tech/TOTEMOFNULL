@@ -1,11 +1,10 @@
 package io.github.totemofnull.sentinel;
 
 /**
- * Decides whether the installed Sentinel can be integrated. Pure logic so it can be unit tested without a server.
+ * Decides whether the installed Sentinel can be verified. Pure logic so it can be unit tested without a server.
  *
  * <p>Only Sentinel 2.9.4 (build 534, the pinned build in scripts/fetch-deps.sh) is accepted. Any other version is
- * reported as INCOMPATIBLE and TotemOfNull falls back to its own combat controller, because the veto hooks were
- * written against that build's event API.
+ * reported as INCOMPATIBLE and TotemOfNull's own combat controller runs alone.
  */
 public final class SentinelCompatibility {
 
@@ -35,7 +34,7 @@ public final class SentinelCompatibility {
     /** Human-readable explanation for logs and the functional harness. */
     public static String describe(Status status, String version) {
         return switch (status) {
-            case ACTIVE -> "Sentinel " + version + " is supported; NULL units are constrained by the Sentinel veto bridge.";
+            case ACTIVE -> "Sentinel " + version + " is supported; autonomous Sentinel targeting is disabled for NULL units.";
             case ABSENT -> "Sentinel is not installed; NULL units use TotemOfNull's own combat only.";
             case INCOMPATIBLE -> "Sentinel " + (version == null ? "(disabled or unknown version)" : version)
                     + " is not compatible; expected " + SUPPORTED_VERSION

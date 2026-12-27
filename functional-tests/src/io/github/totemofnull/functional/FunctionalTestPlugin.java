@@ -14,7 +14,6 @@ import io.github.totemofnull.npc.ArmorTrimSpec;
 import io.github.totemofnull.sentinel.SentinelBridge;
 import io.github.totemofnull.sentinel.SentinelCompatibility;
 import org.bukkit.event.HandlerList;
-import org.mcmonkey.sentinel.SentinelTrait;
 import org.mcmonkey.sentinel.events.SentinelAttackEvent;
 import org.mcmonkey.sentinel.events.SentinelChaseNewTargetEvent;
 import org.mcmonkey.sentinel.events.SentinelWantsToPathEvent;
@@ -1270,9 +1269,9 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     }
 
     /**
-     * Sentinel must change what happens in the world, not just carry a trait. A hostile zombie hits a managed NULL
-     * unit with real Bukkit damage; the probe records each Sentinel decision for that NPC at MONITOR priority, so the
-     * recorded outcome is what Sentinel finally did after the veto. Missing decisions fail the check.
+     * Sentinel is detected and verified, but NULL units must not be steered by it. The check proves the disabled state
+     * with a real hit: a hostile zombie damages a NULL unit with Bukkit damage, a probe records every Sentinel decision
+     * for that unit at MONITOR priority, and the unit must lose health. A trait being absent is not enough on its own.
      */
     private void checkSentinel(NPCRegistry registry, Bot bot, Location base) {
         SentinelBridge bridge = host.sentinel();
@@ -1281,26 +1280,30 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             return;
         }
         NPC npc = registry.getById(bot.npcId());
-        boolean configured = npc.hasTrait(SentinelTrait.class) && npc.getTrait(SentinelTrait.class).disableTeleporting;
-        check("sentinel.trait.configured", configured && bridge.isManaged(npc), "npcId=" + npc.getId());
-        if (npc.getEntity() == null) {
-            check("sentinel.live.npc-entity", false, "NPC " + npc.getId() + " has no entity");
+        check("sentinel.autonomy.trait-absent", npc != null && !bridge.hasSentinelTrait(npc), "npcId=" + bot.npcId());
+        if (npc == null || npc.getEntity() == null) {
+            check("sentinel.autonomy.npc-entity", false, "NPC " + bot.npcId() + " has no entity");
             return;
         }
         SentinelProbe probe = new SentinelProbe(npc.getId());
         getServer().getPluginManager().registerEvents(probe, this);
+        LivingEntity unit = (LivingEntity) npc.getEntity();
         Zombie zombie = base.getWorld().spawn(base.clone().add(0, 0, 3), Zombie.class);
+        double delta;
         try {
-            ((LivingEntity) npc.getEntity()).damage(1.0, zombie);
+            unit.setNoDamageTicks(0);
+            double before = unit.getHealth();
+            unit.damage(1.0, zombie);
+            delta = before - unit.getHealth();
         } finally {
             HandlerList.unregisterAll(probe);
             zombie.remove();
         }
-        check("sentinel.live.decision-observed", probe.count() > 0, probe.summary());
-        check("sentinel.live.decision-vetoed", probe.count() > 0 && probe.allVetoed(), probe.summary());
+        check("sentinel.autonomy.no-decisions", probe.count() == 0, probe.summary());
+        check("sentinel.autonomy.hit-applied", delta > 0, "delta=" + delta);
     }
 
-    /** Records, per Sentinel event for one NPC, whether Sentinel's decision survived the event (allowed) or not. */
+    /** Records every Sentinel decision for one NPC. Any decision means Sentinel acted on a NULL unit. */
     private static final class SentinelProbe implements Listener {
         private final int npcId;
         private final List<String> decisions = new ArrayList<>();
@@ -1311,31 +1314,27 @@ public final class FunctionalTestPlugin extends JavaPlugin {
 
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = false)
         public void onAttack(SentinelAttackEvent event) {
-            record("attack", event.getNPC(), event.isCancelled());
+            record("attack", event.getNPC());
         }
 
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = false)
         public void onPath(SentinelWantsToPathEvent event) {
-            record("path", event.getNPC(), event.isCancelled());
+            record("path", event.getNPC());
         }
 
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = false)
         public void onChase(SentinelChaseNewTargetEvent event) {
-            record("chase", event.getNPC(), event.isCancelled());
+            record("chase", event.getNPC());
         }
 
-        private void record(String kind, NPC npc, boolean cancelled) {
+        private void record(String kind, NPC npc) {
             if (npc != null && npc.getId() == npcId) {
-                decisions.add(kind + (cancelled ? "=vetoed" : "=allowed"));
+                decisions.add(kind);
             }
         }
 
         int count() {
             return decisions.size();
-        }
-
-        boolean allVetoed() {
-            return decisions.stream().allMatch(d -> d.endsWith("=vetoed"));
         }
 
         String summary() {

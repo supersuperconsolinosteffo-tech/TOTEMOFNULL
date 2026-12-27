@@ -86,7 +86,7 @@ public final class TotemOfNullPlugin extends JavaPlugin {
             getLogger().warning("skins.texture and skins.signature are not set. NULL units will not receive the black skin.");
         }
         NullEquipmentManager equipment = new NullEquipmentManager(settings);
-        sentinel = new SentinelBridge(this, getLogger());
+        sentinel = new SentinelBridge(getLogger());
         sentinel.initialise();
         NullNPCFactory npcFactory = new NullNPCFactory(equipment, skins, sentinel, getLogger());
         armies = new ArmyManager(settings, npcFactory, equipment, getLogger());
@@ -99,7 +99,6 @@ public final class TotemOfNullPlugin extends JavaPlugin {
 
         tickets = new ChunkTicketManager(this, getLogger());
         armies.onBotRemoved(bot -> tickets.release(bot.id()));
-        armies.onBotRemoved(bot -> sentinel.detach(bot.npcId()));
         armies.onBotSpawned(bot -> {
             NPC npc = armies.npc(bot);
             if (npc != null) {
@@ -332,8 +331,8 @@ public final class TotemOfNullPlugin extends JavaPlugin {
             npc.setName(record.username());
         }
         Bot bot = armies.registry().addBot(army, record.id(), record.npcId(), record.rank(), record.username(), record.state());
-        // Re-apply the Sentinel configuration after restart; the trait is persisted by Citizens but the veto set is not.
-        sentinel.attach(npc);
+        // Citizens persists traits, so a Sentinel trait from an earlier build is removed on every restore.
+        sentinel.disableAutonomy(npc);
         bot.setLeaderProfile(record.leaderProfile());
         armies.equipment().apply(npc, record.rank(), record.leaderProfile());
     }
