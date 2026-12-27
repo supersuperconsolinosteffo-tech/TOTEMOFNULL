@@ -113,15 +113,27 @@ public final class ArmyManager {
             throw new IllegalArgumentException("Army limit reached: " + army.size() + "/" + settings.maxArmySize);
         }
         List<Bot> created = new ArrayList<>();
-        for (int i = 0; i < count; i++) {
-            int index = army.size();
-            Location spot = ringPosition(leader.getLocation(), index, count, settings.followDistance);
-            String username = names.generateUnique(rank, registry.takenUsernames());
-            boolean leaderProfile = settings.leaderProfileEnabled && index == 0;
-            NPC npc = npcFactory.create(username, rank, leaderProfile, spot);
-            Bot bot = registry.addBot(army, UUID.randomUUID(), npc.getId(), rank, username, parseMode(army.mode().name()));
-            bot.setLeaderProfile(leaderProfile);
-            created.add(bot);
+        try {
+            for (int i = 0; i < count; i++) {
+                int index = army.size();
+                Location spot = ringPosition(leader.getLocation(), index, count, settings.followDistance);
+                String username = names.generateUnique(rank, registry.takenUsernames());
+                boolean leaderProfile = settings.leaderProfileEnabled && index == 0;
+                NPC npc = npcFactory.create(username, rank, leaderProfile, spot);
+                Bot bot = registry.addBot(army, UUID.randomUUID(), npc.getId(), rank, username, parseMode(army.mode().name()));
+                bot.setLeaderProfile(leaderProfile);
+                created.add(bot);
+            }
+        } catch (RuntimeException ex) {
+            // All-or-nothing: no NPC from a failed spawn call may remain orphaned in the world.
+            for (Bot bot : created) {
+                NPC npc = npc(bot);
+                if (npc != null) {
+                    npc.destroy();
+                }
+                registry.removeBot(bot);
+            }
+            throw ex;
         }
         return created;
     }

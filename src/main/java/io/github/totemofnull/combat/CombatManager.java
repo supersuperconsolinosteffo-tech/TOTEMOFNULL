@@ -15,7 +15,6 @@ import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
-import java.util.UUID;
 import java.util.logging.Level;
 
 /**
@@ -179,10 +178,5 @@ public final class CombatManager {
                 armies.isNullEntity(target),
                 self,
                 target.getWorld() == leader.getWorld() ? target.getLocation().distance(leader.getLocation()) : Double.MAX_VALUE);
-    }
-
-    /** Exposed for listeners that need to check whether an entity id is a live target of an army. */
-    public boolean isTarget(Army army, UUID entityId) {
-        return entityId != null && entityId.equals(army.target());
     }
 }

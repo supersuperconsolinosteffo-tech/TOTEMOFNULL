@@ -31,6 +31,8 @@ public final class NullNPCFactory {
             throw new IllegalStateException("Citizens is not enabled; cannot create NULL units");
         }
         NPC npc = registry.createNPC(EntityType.PLAYER, username);
+        // Citizens protects NPCs from damage by default. NULL units must take damage to take part in combat.
+        npc.setProtected(false);
         if (!skins.applyBlackSkin(npc)) {
             log.warning("NULL unit " + username + " has no configured black skin; it uses the default skin until skins.texture/skins.signature are set.");
         }

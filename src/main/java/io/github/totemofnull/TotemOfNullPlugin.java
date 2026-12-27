@@ -60,6 +60,7 @@ public final class TotemOfNullPlugin extends JavaPlugin {
     private SchematicLoader schematics;
     private final List<BukkitTask> tasks = new ArrayList<>();
     private boolean restored;
+    private VoidLinkManager voidLink;
 
     @Override
     public void onEnable() {
@@ -82,7 +83,7 @@ public final class TotemOfNullPlugin extends JavaPlugin {
         armies = new ArmyManager(settings, npcFactory, equipment, getLogger());
         builds = new BuildManager(this, settings, armies, equipment);
         combat = new CombatManager(this, settings, armies, builds);
-        VoidLinkManager voidLink = new VoidLinkManager(this, settings, armies);
+        voidLink = new VoidLinkManager(this, settings, armies);
         NullTotemFactory totemFactory = new NullTotemFactory(identity, settings.curseOfVanishing);
         schematics = new SchematicLoader(getDataFolder().toPath().resolve("schematics"));
         dataManager = new DataManager(getDataFolder().toPath().resolve("data").resolve("armies.yml").toFile());
@@ -277,5 +278,15 @@ public final class TotemOfNullPlugin extends JavaPlugin {
 
     private PluginSettings settings() {
         return armies.settings();
+    }
+
+    /** Live army service. Null until the plugin has enabled. Intended for integration tests and admin tooling. */
+    public ArmyManager armies() {
+        return armies;
+    }
+
+    /** Void Link service. Null until the plugin has enabled. */
+    public VoidLinkManager voidLink() {
+        return voidLink;
     }
 }

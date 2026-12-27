@@ -88,7 +88,4 @@ public final class NullCommandTabCompleter implements TabCompleter {
     }
 
     /** Ranks that can be used as promotion targets. */
-    static List<NullRank> promotionTargets() {
-        return List.of(NullRank.GENERAL, NullRank.COMMANDER, NullRank.APEX);
-    }
 }
