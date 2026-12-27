@@ -18,3 +18,5 @@ unit-summary-line.txt
 functional-line.txt
 functional-check.txt
 build.log
+scripts/ci/test-player/node_modules/
+server-live/

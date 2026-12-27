@@ -1,30 +1,40 @@
 #!/usr/bin/env bash
-# Runs the TotemOfNull functional harness on a real Paper server in four phases on one data directory:
-#   1. create army A (3 units), army B (2 units), isolation checks with inter-army hostility ON,
-#      a chunk-ticket movement check, then delete army B; stop;
-#   2. restart, check restored units and army A, run the Void Link, stop;
-#   3. restart, check that the Void Link persisted; stop;
-#   4. config changed to inter-army-hostility: false; two fresh armies; isolation checks with hostility OFF; stop.
-# Requires: server-deps/ (paper.jar, Citizens.jar, Sentinel.jar), target/TotemOfNull.jar, Maven.
+# Runs the TotemOfNull functional harness on a real Paper server.
+#   Phases 1-4 run on one data directory (server-functional/):
+#     1. army A (3 units), army B (2 units), isolation checks with inter-army hostility ON, command checks,
+#        a chunk-ticket movement check, then army B is deleted; stop;
+#     2. restart, check restored units and army A, run the Void Link, stop;
+#     3. restart, check that the Void Link persisted; stop;
+#     4. config changed to inter-army-hostility: false; two fresh armies; isolation checks with hostility OFF; stop.
+#   Phase 5 runs on a fresh directory (server-live/) with a real client (scripts/ci/test-player, Mineflayer over the
+#     Minecraft protocol). The client joins as a real Player; the harness drives it and checks server-side effects.
+# Requires: server-deps/ (paper.jar, Citizens.jar, Sentinel.jar), target/TotemOfNull.jar, Maven, and for phase 5
+#   Node.js 22 with `npm ci` already run in scripts/ci/test-player.
 # Exit code is non-zero on any FAIL, a missing phase completion, a check-count mismatch, or a server that does not stop.
 # Outputs: functional-results.txt (all FT lines), functional-summary.txt (totals), ft-phase<n>.txt, ft-log-phase<n>.txt
-# (full filtered server log), server-functional/server-phase<n>.log (complete server log).
+# (full filtered server log), server-*/server-phase<n>.log (complete server log), server-live/bot.log (client log).
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 1
-SERVER="$ROOT/server-functional"
+SERVER_MAIN="$ROOT/server-functional"
+SERVER_LIVE="$ROOT/server-live"
 PHASE_TIMEOUT="${PHASE_TIMEOUT:-300}"
+LIVE_TIMEOUT="${LIVE_TIMEOUT:-480}"
 RESULTS="$ROOT/functional-results.txt"
 SUMMARY="$ROOT/functional-summary.txt"
-PLUGIN_DIR="$SERVER/plugins/TotemOfNullFunctionalTest"
-CONFIG="$SERVER/plugins/TotemOfNull/config.yml"
-PHASES="1 2 3 4"
+PHASES="1 2 3 4 5"
+CONFIG_MAIN="$SERVER_MAIN/plugins/TotemOfNull/config.yml"
 FAILED=0
 
 fail() { echo "::error title=functional::$1"; FAILED=1; }
 
+# Directory that holds a phase's server, log and plugin data.
+phase_dir() { if [ "$1" = "5" ]; then echo "$SERVER_LIVE"; else echo "$SERVER_MAIN"; fi; }
+
 [ -f server-deps/paper.jar ] || { fail "server-deps/paper.jar missing"; exit 1; }
 [ -f target/TotemOfNull.jar ] || { fail "target/TotemOfNull.jar missing; run mvn package first"; exit 1; }
+command -v node >/dev/null 2>&1 || { fail "node is required for the phase 5 test client"; exit 1; }
+[ -d scripts/ci/test-player/node_modules/mineflayer ] || { fail "scripts/ci/test-player: run npm ci first"; exit 1; }
 
 # Build the harness against the same classpath as the plugin.
 mvn -B -q dependency:build-classpath -Dmdep.outputFile="$ROOT/target/ft-classpath.txt" -Dmdep.includeScope=provided \
@@ -38,37 +48,83 @@ HARNESS_JAR="$ROOT/target/TotemOfNullFunctionalTest.jar"
 (cd target/ft-classes && jar cf "$HARNESS_JAR" .) || { fail "harness jar failed"; exit 1; }
 
 # Fresh server directory with the pinned runtime.
-rm -rf "$SERVER" && mkdir -p "$SERVER/plugins" "$PLUGIN_DIR"
-cp server-deps/paper.jar "$SERVER/paper.jar"
-cp server-deps/Citizens.jar "$SERVER/plugins/Citizens.jar"
-cp server-deps/Sentinel.jar "$SERVER/plugins/Sentinel.jar"
-cp target/TotemOfNull.jar "$SERVER/plugins/TotemOfNull.jar"
-cp "$HARNESS_JAR" "$SERVER/plugins/TotemOfNullFunctionalTest.jar"
-echo "eula=true" > "$SERVER/eula.txt"
-printf 'online-mode=false\nspawn-protection=0\nlevel-type=flat\ngenerate-structures=false\nview-distance=4\n' > "$SERVER/server.properties"
+prepare_server() {
+  local dir="$1"
+  rm -rf "$dir" && mkdir -p "$dir/plugins/TotemOfNullFunctionalTest"
+  cp server-deps/paper.jar "$dir/paper.jar"
+  cp server-deps/Citizens.jar "$dir/plugins/Citizens.jar"
+  cp server-deps/Sentinel.jar "$dir/plugins/Sentinel.jar"
+  cp target/TotemOfNull.jar "$dir/plugins/TotemOfNull.jar"
+  cp "$HARNESS_JAR" "$dir/plugins/TotemOfNullFunctionalTest.jar"
+  echo "eula=true" > "$dir/eula.txt"
+  # enforce-secure-profile=false: the offline-mode test client has no signed profile, so chat commands must not be refused.
+  printf 'online-mode=false\nenforce-secure-profile=false\nspawn-protection=0\nlevel-type=flat\ngenerate-structures=false\nview-distance=4\n' > "$dir/server.properties"
+}
+prepare_server "$SERVER_MAIN"
+
+wait_for_port() {
+  local waited=0
+  while [ "$waited" -lt 120 ]; do
+    if (exec 3<>/dev/tcp/127.0.0.1/25565) 2>/dev/null; then return 0; fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  return 1
+}
+
+BOT_PID=""
+stop_bot() {
+  if [ -n "$BOT_PID" ] && kill -0 "$BOT_PID" 2>/dev/null; then
+    kill "$BOT_PID" 2>/dev/null
+    sleep 1
+    kill -9 "$BOT_PID" 2>/dev/null
+  fi
+  BOT_PID=""
+}
 
 run_phase() {
   local n="$1"
-  echo "$n" > "$PLUGIN_DIR/phase"
+  local dir
+  dir="$(phase_dir "$n")"
+  local plugin_dir="$dir/plugins/TotemOfNullFunctionalTest"
+  local log="$dir/server-phase$n.log"
+  local timeout="$PHASE_TIMEOUT"
+  if [ "$n" = "5" ]; then
+    prepare_server "$SERVER_LIVE"
+    timeout="$LIVE_TIMEOUT"
+  fi
+  echo "$n" > "$plugin_dir/phase"
   if [ "$n" = "4" ]; then
     # Phase 4 runs with inter-army hostility disabled. The config is written by the plugin on phase 1 start.
-    if [ -f "$CONFIG" ] && [ "$(grep -c '^  inter-army-hostility: true' "$CONFIG")" = "1" ]; then
-      sed -i 's/^  inter-army-hostility: true/  inter-army-hostility: false/' "$CONFIG"
+    if [ -f "$CONFIG_MAIN" ] && [ "$(grep -c '^  inter-army-hostility: true' "$CONFIG_MAIN")" = "1" ]; then
+      sed -i 's/^  inter-army-hostility: true/  inter-army-hostility: false/' "$CONFIG_MAIN"
       echo "config: inter-army-hostility set to false for phase 4"
     else
-      fail "phase 4: could not set combat.inter-army-hostility to false in $CONFIG"
+      fail "phase 4: could not set combat.inter-army-hostility to false in $CONFIG_MAIN"
       return
     fi
   fi
   (
-    cd "$SERVER" || exit 1
+    cd "$dir" || exit 1
     # Keeps stdin open; the harness shuts the server down itself when the phase finishes.
     tail -f /dev/null | java -Xms1G -Xmx2G -jar paper.jar --nogui > "server-phase$n.log" 2>&1
   ) &
   local pid=$!
+  if [ "$n" = "5" ]; then
+    if wait_for_port; then
+      (
+        cd "$ROOT" || exit 1
+        node scripts/ci/test-player/test-player.js --host 127.0.0.1 --port 25565 --username FtLeader \
+          --dir "$plugin_dir" > "$dir/bot.log" 2>&1
+      ) &
+      BOT_PID=$!
+    else
+      fail "phase 5: server port 25565 never opened"
+    fi
+  fi
   local waited=0
-  while [ "$waited" -lt "$PHASE_TIMEOUT" ]; do
-    if grep -q "FT_SUITE_COMPLETE phase=$n " "$SERVER/server-phase$n.log" 2>/dev/null; then break; fi
+  while [ "$waited" -lt "$timeout" ]; do
+    if grep -q "FT_SUITE_COMPLETE phase=$n " "$log" 2>/dev/null; then break; fi
     if ! kill -0 "$pid" 2>/dev/null; then break; fi
     sleep 2
     waited=$((waited + 2))
@@ -83,15 +139,16 @@ run_phase() {
     pkill -f "paper.jar --nogui" 2>/dev/null
   fi
   wait "$pid" 2>/dev/null
+  stop_bot
   local completion
-  completion=$(grep -o "FT_SUITE_COMPLETE phase=$n .*" "$SERVER/server-phase$n.log" | tail -1)
+  completion=$(grep -o "FT_SUITE_COMPLETE phase=$n .*" "$log" | tail -1)
   if [ -z "$completion" ]; then
     fail "phase $n: harness did not report completion"
   fi
-  grep -o 'FT|.*' "$SERVER/server-phase$n.log" > "$ROOT/ft-phase$n.txt" || true
+  grep -o 'FT|.*' "$log" > "$ROOT/ft-phase$n.txt" || true
   # Full filtered server log: Citizens, TotemOfNull, harness, errors and warnings. No line limit.
   grep -E '\[(TotemOfNull|TotemOfNullFunctionalTest)\]|\[Citizens\]|ERROR|WARN|Exception|Caused by|FT_SUITE' \
-    "$SERVER/server-phase$n.log" | grep -v 'No key layers' > "$ROOT/ft-log-phase$n.txt" || true
+    "$log" | grep -v 'No key layers' > "$ROOT/ft-log-phase$n.txt" || true
   # Every check the harness ran must be in the results, so a check cannot disappear silently.
   local reported ft_lines
   reported=$(echo "$completion" | grep -o 'checks=[0-9]*' | cut -d= -f2)
@@ -108,6 +165,7 @@ for n in $PHASES; do
   run_phase "$n"
   cat "$ROOT/ft-phase$n.txt" >> "$RESULTS" 2>/dev/null || true
 done
+stop_bot
 
 PASS=$(grep -c '|PASS|' "$RESULTS" || true)
 FAIL=$(grep -c '|FAIL|' "$RESULTS" || true)
@@ -115,7 +173,7 @@ NOT=$(grep -c '|NOT_TESTED|' "$RESULTS" || true)
 TOTAL=$(grep -c '^FT|' "$RESULTS" || true)
 {
   echo "Functional checks: total=$TOTAL PASS=$PASS FAIL=$FAIL NOT_TESTED=$NOT"
-  echo "Phases: $PHASES (phase 4 runs with combat.inter-army-hostility=false)"
+  echo "Phases: $PHASES (phase 4 runs with combat.inter-army-hostility=false; phase 5 runs with a real client)"
   echo "Failed checks:"
   grep '|FAIL|' "$RESULTS" || echo "  none"
   echo "NOT_TESTED checks:"
@@ -127,6 +185,6 @@ grep '|FAIL|' "$RESULTS" | sed 's/%/%25/g' | while IFS= read -r line; do echo ":
 if [ "$FAIL" -gt 0 ]; then fail "$FAIL functional check(s) failed"; fi
 [ "$PASS" -gt 0 ] || fail "no functional checks passed; harness produced no results"
 for n in $PHASES; do
-  grep -q "FT_SUITE_COMPLETE phase=$n " "$SERVER/server-phase$n.log" || fail "phase $n: missing completion line"
+  grep -q "FT_SUITE_COMPLETE phase=$n " "$(phase_dir "$n")/server-phase$n.log" || fail "phase $n: missing completion line"
 done
 exit $FAILED

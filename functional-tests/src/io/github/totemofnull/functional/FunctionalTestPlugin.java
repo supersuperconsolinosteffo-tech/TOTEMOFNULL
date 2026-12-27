@@ -32,13 +32,21 @@ import org.bukkit.damage.DamageType;
 import org.bukkit.scheduler.BukkitRunnable;
 import io.github.totemofnull.core.ChunkTicketManager;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.nio.file.StandardCopyOption;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.Set;
 import org.bukkit.command.CommandSender;
 import org.bukkit.permissions.Permission;
-import io.github.totemofnull.totem.TotemIdentity;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ArmorMeta;
 import org.bukkit.inventory.meta.trim.ArmorTrim;
@@ -135,6 +143,10 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                     finishSuite();
                     return;
                 }
+                case 5 -> {
+                    phaseLive();
+                    return;
+                }
                 default -> check("phase.known", false, "unknown phase " + phase);
             }
         } catch (RuntimeException | IOException ex) {
@@ -219,7 +231,6 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 registry.getById(bots.get(0).npcId())) && registry.getById(bots.get(0).npcId()).isSpawned(),
                 "unconfigured skin reports false and keeps the NPC");
         notTested("skin.black.applied", "requires skins.texture and skins.signature; no valid signed texture is available offline");
-        notTested("combat.leader.attacked.assist", "needs a connected Player leader; no player client in this harness");
         notTested("totem.vanilla-activation.and-slot-movement", "needs EntityResurrectEvent from a real player");
         notTested("construction.physical.placement", "needs WorldEdit runtime; not installed (see report)");
         notTested("sentinel.integration", "Sentinel is not integrated by the plugin (see report)");
@@ -427,12 +438,6 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         // The give created an army for the NPC's UUID. It is removed again so the persisted state stays unchanged.
         armies.armyOfLeader(target.getUniqueId()).ifPresent(armies::destroyArmy);
         target.getInventory().clear();
-        notTested("cmd.player-sender.spawn-and-mode-success", "needs a connected Player sender; the harness has no"
-                + " player client. Requires a protocol-level test client (for example a headless client that joins"
-                + " the offline-mode server) to send /null as a real player");
-        notTested("cmd.player-sender.permission-with-real-player", "needs a connected Player with a permission set;"
-                + " same prerequisite as above");
-        notTested("cmd.spawn.invalid-count-as-player", "argument validation for a player sender needs a Player");
     }
 
     private int countNullTotems(Player player) {
@@ -563,10 +568,6 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         phaseIsolation(true, phaseOneArmyBots, bUnits, base);
         check("isolation.army-b.separate-army", !armyB.id().equals(armies.armyOfLeader(LEADER).orElseThrow().id()),
                 "army B id " + armyB.id());
-        notTested("isolation.leader-protection", "needs a connected Player leader; NPC leaders are not Player leaders"
-                + " for Bukkit.getPlayer; the rule is covered by ArmyIsolationTest only");
-        notTested("combat.target-selection.live", "CombatManager.engage needs Bukkit.getPlayer(leader); no player client"
-                + " in this harness");
         return armyB;
     }
 
@@ -856,6 +857,295 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             }
         }
         check("equipment.no-thorns." + rankName, !thorns, thorns ? "Thorns found on armor" : "no Thorns on any armor piece");
+    }
+
+    // ---------------------------------------------------------------- live player (phase 5)
+
+    /**
+     * Phase 5 runs against a real client. scripts/ci/test-player joins over the network as BOT_NAME, so the server
+     * creates a genuine Player. The harness drives the client through bot-cmd.json and reads bot-ack.json. Every
+     * gameplay assertion is taken from server-side state: Bukkit damage events, entity health, army and Citizens
+     * registries. The client's own acknowledgement is only used as evidence that the action was sent.
+     */
+    private static final String BOT_NAME = "FtLeader";
+    private static final Pattern ACK_ID = Pattern.compile("\"id\":(\\d+)");
+    private static final Pattern ACK_OK = Pattern.compile("\"ok\":(true|false)");
+    private static final Pattern ACK_DETAIL = Pattern.compile("\"detail\":\"((?:[^\"\\\\]|\\\\.)*)\"");
+
+    private record BotAck(long id, boolean ok, String detail, String raw) {}
+
+    /** One damage event as seen by a MONITOR listener, including cancelled events. */
+    private record DamageRecord(UUID damager, boolean fromUnit, boolean fromLeader, UUID victim,
+                                boolean cancelled, double amount) {}
+
+    private int botCommandId;
+    private final List<DamageRecord> damageLog = new ArrayList<>();
+
+    private final class LiveDamageRecorder implements Listener {
+        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = false)
+        public void onDamage(EntityDamageByEntityEvent event) {
+            Entity damager = event.getDamager();
+            boolean fromLeader = damager instanceof Player p && p.getName().equals(BOT_NAME);
+            boolean fromUnit = host.armies().botOfEntity(damager).isPresent();
+            damageLog.add(new DamageRecord(damager.getUniqueId(), fromUnit, fromLeader,
+                    event.getEntity().getUniqueId(), event.isCancelled(), event.getFinalDamage()));
+        }
+    }
+
+    private long countDamage(java.util.function.Predicate<DamageRecord> filter) {
+        return damageLog.stream().filter(filter).count();
+    }
+
+    private Path controlFile(String name) {
+        return getDataFolder().toPath().resolve(name);
+    }
+
+    /** Writes one command for the client (atomic rename) and returns its id. */
+    private long sendBot(String action, String extraJson) throws IOException {
+        long id = ++botCommandId;
+        String json = "{\"id\":" + id + ",\"action\":\"" + action + "\"" + extraJson + "}";
+        Path file = controlFile("bot-cmd.json");
+        Path tmp = controlFile("bot-cmd.json.tmp");
+        Files.writeString(tmp, json, StandardCharsets.UTF_8);
+        Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        return id;
+    }
+
+    private BotAck readAck() {
+        try {
+            String raw = Files.readString(controlFile("bot-ack.json"), StandardCharsets.UTF_8);
+            Matcher id = ACK_ID.matcher(raw);
+            Matcher ok = ACK_OK.matcher(raw);
+            Matcher detail = ACK_DETAIL.matcher(raw);
+            if (!id.find() || !ok.find()) {
+                return null;
+            }
+            String text = detail.find() ? detail.group(1) : "";
+            return new BotAck(Long.parseLong(id.group(1)), Boolean.parseBoolean(ok.group(1)), text, raw);
+        } catch (IOException | NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    /** Waits for the client's acknowledgement of command {@code id}. A missing ack fails the named check. */
+    private void awaitAck(long id, int maxTicks, String checkName, Consumer<BotAck> then) {
+        waitTicks(() -> {
+            BotAck a = readAck();
+            return a != null && a.id() == id;
+        }, maxTicks, () -> {
+            BotAck a = readAck();
+            if (a == null || a.id() != id) {
+                check(checkName, false, "no acknowledgement for command " + id + " within " + maxTicks + " ticks");
+                finishSuite();
+                return;
+            }
+            then.accept(a);
+        });
+    }
+
+    private void phaseLive() {
+        Bukkit.getPluginManager().registerEvents(new LiveDamageRecorder(), this);
+        try {
+            Files.deleteIfExists(controlFile("bot-ack.json"));
+            Files.deleteIfExists(controlFile("bot-cmd.json"));
+        } catch (IOException ex) {
+            check("live.control-files.reset", false, ex.toString());
+            finishSuite();
+            return;
+        }
+        // 120 seconds for the client to join (the script starts it once the port is open).
+        waitTicks(() -> Bukkit.getPlayerExact(BOT_NAME) != null, 2400, () -> {
+            Player bot = Bukkit.getPlayerExact(BOT_NAME);
+            check("live.bot.joined-as-real-player", bot != null, bot == null
+                    ? "no client named " + BOT_NAME + " joined within 120 s"
+                    : "Player " + bot.getName() + " uuid=" + bot.getUniqueId() + " gameMode=" + bot.getGameMode());
+            if (bot == null) {
+                finishSuite();
+                return;
+            }
+            bot.setOp(true);
+            check("live.bot.op-granted", bot.isOp() && bot.hasPermission("totemofnull.spawn"),
+                    "op=" + bot.isOp() + " spawnPermission=" + bot.hasPermission("totemofnull.spawn"));
+            bot.getInventory().setItem(0, new ItemStack(Material.DIAMOND_SWORD));
+            bot.getInventory().setHeldItemSlot(0);
+            waitTicks(() -> false, 40, () -> liveClientSeesInventory(bot));
+        });
+    }
+
+    private void liveClientSeesInventory(Player bot) {
+        try {
+            long id = sendBot("status", "");
+            awaitAck(id, 200, "live.bot.client-sees-inventory", ack -> {
+                boolean seen = ack.raw().contains("\"heldItem\":\"diamond_sword\"");
+                check("live.bot.client-sees-inventory", seen, "client view: " + abbreviate(ack.raw()));
+                liveSpawnByChat(bot);
+            });
+        } catch (IOException ex) {
+            check("live.bot.client-sees-inventory", false, ex.toString());
+            finishSuite();
+        }
+    }
+
+    /** The client types a real chat command; the server executes it through the plugin's command handler. */
+    private void liveSpawnByChat(Player bot) {
+        ArmyManager armies = host.armies();
+        UUID leaderId = bot.getUniqueId();
+        try {
+            long id = sendBot("chat", ",\"text\":\"/null spawn 2 soldier\"");
+            awaitAck(id, 100, "live.command.spawn-chat-sent", ack -> waitTicks(
+                    () -> armies.armyOfLeader(leaderId).map(a -> a.bots().size() >= 2).orElse(false), 400, () -> {
+                        Optional<Army> army = armies.armyOfLeader(leaderId);
+                        int units = army.map(a -> a.bots().size()).orElse(0);
+                        boolean spawned = army.isPresent() && army.get().bots().stream().allMatch(b -> {
+                            NPC npc = CitizensAPI.getNPCRegistry().getById(b.npcId());
+                            return npc != null && npc.isSpawned();
+                        });
+                        check("live.command.spawn-via-client-chat", units == 2 && spawned,
+                                "units=" + units + " allSpawnedInCitizens=" + spawned);
+                        if (army.isEmpty()) {
+                            finishSuite();
+                            return;
+                        }
+                        liveLeaderAttack(bot, army.get());
+                    }));
+        } catch (IOException ex) {
+            check("live.command.spawn-via-client-chat", false, ex.toString());
+            finishSuite();
+        }
+    }
+
+    /** The leader attacks a hostile zombie with real attack packets; the army must assist. */
+    private void liveLeaderAttack(Player bot, Army army) {
+        ArmyManager armies = host.armies();
+        UUID leaderId = bot.getUniqueId();
+        Zombie zombie = bot.getWorld().spawn(bot.getLocation().add(2, 0, 0), Zombie.class, z -> {
+            z.setAI(false);
+            z.setPersistent(true);
+            z.setMaxHealth(200.0);
+            z.setHealth(200.0);
+        });
+        UUID zombieId = zombie.getUniqueId();
+        try {
+            long id = sendBot("attackNearest", ",\"target\":\"zombie\",\"times\":3,\"range\":3.5,\"intervalMs\":700");
+            awaitAck(id, 600, "live.bot.client-attack-sent", ack -> {
+                check("live.bot.client-attack-sent", ack.ok(), ack.detail());
+                waitTicks(() -> countDamage(r -> r.fromLeader() && !r.cancelled() && r.victim().equals(zombieId)) > 0,
+                        200, () -> {
+                            long leaderHits = countDamage(r -> r.fromLeader() && !r.cancelled() && r.victim().equals(zombieId));
+                            check("live.combat.leader-melee-damages-hostile", leaderHits > 0 && zombie.getHealth() < 200.0,
+                                    "leaderHits=" + leaderHits + " zombieHealth=" + zombie.getHealth());
+                            waitTicks(() -> countDamage(r -> r.fromUnit() && !r.cancelled() && r.victim().equals(zombieId)) > 0,
+                                    300, () -> {
+                                        long unitHits = countDamage(r -> r.fromUnit() && !r.cancelled() && r.victim().equals(zombieId));
+                                        check("live.combat.units-assist-leader", unitHits > 0,
+                                                "unitHits=" + unitHits + " zombieHealth=" + zombie.getHealth());
+                                        long friendly = countDamage(r -> r.fromUnit() && !r.cancelled() && r.victim().equals(leaderId));
+                                        check("live.combat.no-unit-damage-to-leader", friendly == 0, "unit hits on leader=" + friendly);
+                                        zombie.remove();
+                                        waitTicks(() -> armies.armyOfLeader(leaderId).map(a -> a.target() == null).orElse(false), 200, () -> {
+                                            boolean cleared = armies.armyOfLeader(leaderId).map(a -> a.target() == null).orElse(false);
+                                            check("live.combat.released-when-target-removed", cleared,
+                                                    "armyTarget=" + armies.armyOfLeader(leaderId).map(Army::target).orElse(null));
+                                            boolean idle = army.bots().stream().noneMatch(b -> b.state() == BotState.COMBAT);
+                                            check("live.combat.units-stop-pursuing", idle, "units still in COMBAT="
+                                                    + army.bots().stream().filter(b -> b.state() == BotState.COMBAT).count());
+                                            liveDefense(bot, army);
+                                        });
+                                    });
+                        });
+            });
+        } catch (IOException ex) {
+            check("live.bot.client-attack-sent", false, ex.toString());
+            finishSuite();
+        }
+    }
+
+    /**
+     * A hostile mob damages the leader through the real damage API (Entity source, so the event carries the zombie as
+     * damager). The army must defend: its units must damage the attacker.
+     */
+    private void liveDefense(Player bot, Army army) {
+        Zombie attacker = bot.getWorld().spawn(bot.getLocation().add(-2, 0, 0), Zombie.class, z -> {
+            z.setAI(false);
+            z.setPersistent(true);
+        });
+        UUID attackerId = attacker.getUniqueId();
+        bot.damage(4.0, attacker);
+        waitTicks(() -> countDamage(r -> r.victim().equals(bot.getUniqueId()) && r.damager().equals(attackerId)) > 0, 40, () -> {
+            long received = countDamage(r -> r.victim().equals(bot.getUniqueId()) && r.damager().equals(attackerId) && !r.cancelled());
+            check("live.defense.leader-damaged-by-hostile", received > 0, "events=" + received);
+            waitTicks(() -> countDamage(r -> r.fromUnit() && !r.cancelled() && r.victim().equals(attackerId)) > 0, 300, () -> {
+                long defense = countDamage(r -> r.fromUnit() && !r.cancelled() && r.victim().equals(attackerId));
+                check("live.defense.units-defend-leader", defense > 0,
+                        "unit hits on attacker=" + defense + " attackerHealth=" + attacker.getHealth());
+                attacker.remove();
+                liveRankAndPermissions(bot, army);
+            });
+        });
+    }
+
+    /** Deop the client, then send spawn commands it no longer has permission for. Units must not change. */
+    private void liveRankAndPermissions(Player bot, Army army) {
+        ArmyManager armies = host.armies();
+        UUID leaderId = bot.getUniqueId();
+        int before = army.bots().size();
+        bot.setOp(false);
+        try {
+            long denied = sendBot("chat", ",\"text\":\"/null spawn 1 soldier\"");
+            awaitAck(denied, 100, "live.command.permission-denied-via-client", ack -> waitTicks(() -> false, 60, () -> {
+                int after = armies.armyOfLeader(leaderId).map(a -> a.bots().size()).orElse(-1);
+                check("live.command.permission-denied-via-client", after == before,
+                        "units before=" + before + " after=" + after);
+                bot.setOp(true);
+                try {
+                    long invalid = sendBot("chat", ",\"text\":\"/null spawn abc soldier\"");
+                    awaitAck(invalid, 100, "live.command.invalid-count-via-client", ack2 -> waitTicks(() -> false, 60, () -> {
+                        int again = armies.armyOfLeader(leaderId).map(a -> a.bots().size()).orElse(-1);
+                        check("live.command.invalid-count-via-client", again == before,
+                                "units before=" + before + " after=" + again);
+                        liveQuit(bot, army);
+                    }));
+                } catch (IOException ex) {
+                    check("live.command.invalid-count-via-client", false, ex.toString());
+                    finishSuite();
+                }
+            }));
+        } catch (IOException ex) {
+            check("live.command.permission-denied-via-client", false, ex.toString());
+            finishSuite();
+        }
+    }
+
+    /** The client disconnects. Then the army is deleted and every reference is checked on the server. */
+    private void liveQuit(Player bot, Army army) {
+        ArmyManager armies = host.armies();
+        TotemOfNullPlugin tn = host;
+        UUID leaderId = bot.getUniqueId();
+        List<Bot> units = List.copyOf(army.bots());
+        try {
+            long id = sendBot("quit", "");
+            awaitAck(id, 100, "live.bot.quit-acknowledged", ack -> waitTicks(
+                    () -> Bukkit.getPlayerExact(BOT_NAME) == null, 200, () -> {
+                        boolean offline = Bukkit.getPlayerExact(BOT_NAME) == null;
+                        check("live.bot.quit-leaves-server", offline, "online=" + !offline);
+                        boolean armyKept = armies.armyOfLeader(leaderId).isPresent();
+                        armies.armyOfLeader(leaderId).ifPresent(armies::destroyArmy);
+                        boolean npcsGone = units.stream().allMatch(b -> CitizensAPI.getNPCRegistry().getById(b.npcId()) == null);
+                        boolean registryGone = armies.armyOfLeader(leaderId).isEmpty();
+                        check("live.cleanup.army-and-npcs-removed", npcsGone && registryGone,
+                                "armyKeptAfterQuit=" + armyKept + " npcsGone=" + npcsGone + " registryGone=" + registryGone);
+                        boolean tickets = units.stream().anyMatch(b -> tn.tickets().holds(b.id()));
+                        check("live.cleanup.chunk-tickets-released", !tickets, "units still ticketed=" + tickets);
+                        finishSuite();
+                    }));
+        } catch (IOException ex) {
+            check("live.bot.quit-acknowledged", false, ex.toString());
+            finishSuite();
+        }
+    }
+
+    private static String abbreviate(String s) {
+        return s.length() <= 300 ? s : s.substring(0, 300) + "...";
     }
 
     private void check(String name, boolean ok, String detail) {

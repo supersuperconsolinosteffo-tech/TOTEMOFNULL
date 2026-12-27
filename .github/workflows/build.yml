@@ -141,7 +141,15 @@ jobs:
       - name: Fetch pinned dependencies
         run: scripts/fetch-deps.sh server-deps
 
-      - name: Run functional harness (four server phases)
+      - name: Set up Node.js 22 (phase 5 test client)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install test client dependencies (Mineflayer, pinned and locked)
+        run: npm ci --prefix scripts/ci/test-player
+
+      - name: Run functional harness (four server phases plus one live-client phase)
         id: harness
         timeout-minutes: 50
         run: bash scripts/functional-test.sh
@@ -173,4 +181,8 @@ jobs:
             server-functional/plugins/TotemOfNull/config.yml
             server-functional/plugins/TotemOfNull/data/
             server-functional/plugins/TotemOfNullFunctionalTest/
+            server-live/server-phase*.log
+            server-live/bot.log
+            server-live/plugins/TotemOfNull/config.yml
+            server-live/plugins/TotemOfNullFunctionalTest/
           if-no-files-found: warn

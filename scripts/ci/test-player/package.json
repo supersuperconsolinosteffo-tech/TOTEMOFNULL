@@ -1,0 +1,13 @@
+{
+  "name": "totemofnull-test-player",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Headless protocol client that joins the functional-test server as a real Player. Used by CI only.",
+  "main": "test-player.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "mineflayer": "4.39.1"
+  }
+}
