@@ -448,6 +448,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     }
 
     private void expectMessage(String id, Recorder sender, String line, String expected) {
+        sender.clear();
         run(sender.sender(), line);
         String text = sender.text();
         check(id, text.contains(expected), "line '" + line + "' -> " + (text.isEmpty() ? "no message" : text));
@@ -493,6 +494,11 @@ public final class FunctionalTestPlugin extends JavaPlugin {
 
         String text() {
             return String.join("\n", messages);
+        }
+
+        /** Forgets earlier messages so each assertion sees only the output of its own command. */
+        void clear() {
+            messages.clear();
         }
 
         @Override
