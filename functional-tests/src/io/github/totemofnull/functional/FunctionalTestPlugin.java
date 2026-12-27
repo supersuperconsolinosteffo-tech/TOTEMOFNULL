@@ -41,6 +41,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityResurrectEvent;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -231,7 +232,6 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 registry.getById(bots.get(0).npcId())) && registry.getById(bots.get(0).npcId()).isSpawned(),
                 "unconfigured skin reports false and keeps the NPC");
         notTested("skin.black.applied", "requires skins.texture and skins.signature; no valid signed texture is available offline");
-        notTested("totem.vanilla-activation.and-slot-movement", "needs EntityResurrectEvent from a real player");
         notTested("construction.physical.placement", "needs WorldEdit runtime; not installed (see report)");
         notTested("sentinel.integration", "Sentinel is not integrated by the plugin (see report)");
     }
@@ -880,6 +880,8 @@ public final class FunctionalTestPlugin extends JavaPlugin {
 
     private int botCommandId;
     private final List<DamageRecord> damageLog = new ArrayList<>();
+    /** "playerUuid|HAND|cancelled" for every EntityResurrectEvent, in order. */
+    private final List<String> resurrectLog = new ArrayList<>();
 
     private final class LiveDamageRecorder implements Listener {
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = false)
@@ -889,6 +891,11 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             boolean fromUnit = host.armies().botOfEntity(damager).isPresent();
             damageLog.add(new DamageRecord(damager.getUniqueId(), fromUnit, fromLeader,
                     event.getEntity().getUniqueId(), event.isCancelled(), event.getFinalDamage()));
+        }
+
+        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = false)
+        public void onResurrect(EntityResurrectEvent event) {
+            resurrectLog.add(event.getEntity().getUniqueId() + "|" + event.getHand() + "|" + event.isCancelled());
         }
     }
 
@@ -1103,7 +1110,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                         int again = armies.armyOfLeader(leaderId).map(a -> a.bots().size()).orElse(-1);
                         check("live.command.invalid-count-via-client", again == before,
                                 "units before=" + before + " after=" + again);
-                        liveQuit(bot, army);
+                        liveTotem(bot, army);
                     }));
                 } catch (IOException ex) {
                     check("live.command.invalid-count-via-client", false, ex.toString());
@@ -1114,6 +1121,102 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             check("live.command.permission-denied-via-client", false, ex.toString());
             finishSuite();
         }
+    }
+
+    /**
+     * Totem activation through the real resurrection path. A vanilla Totem of Undying pops normally and must not start
+     * a Void Link. Moving the bound Totem between inventory slots must not start one either. A lethal hit taken with the
+     * bound Totem in the off-hand must fire one EntityResurrectEvent, which must void the army exactly once.
+     */
+    private void liveTotem(Player bot, Army army) {
+        ArmyManager armies = host.armies();
+        UUID leaderId = bot.getUniqueId();
+        TotemIdentity identity = new TotemIdentity(host);
+        List<Bot> units = List.copyOf(army.bots());
+        // Setup: the bound Totem is given through the same admin path a player would use. Its own activation is checked below.
+        boolean given = host.commandExecutor().giveTotem(Bukkit.getConsoleSender(), bot);
+        check("live.totem.bound-totem-given", given && identity.isTotemOfNull(firstTotem(bot, identity)),
+                "giveTotem returned " + given);
+        bot.getInventory().setItemInOffHand(new ItemStack(Material.TOTEM_OF_UNDYING));
+        int vanillaBefore = resurrectLog.size();
+        waitTicks(() -> false, 10, () -> {
+            bot.damage(1000.0);
+            waitTicks(() -> resurrectLog.size() > vanillaBefore, 100, () -> {
+                boolean vanillaPopped = resurrectLog.size() > vanillaBefore
+                        && bot.getInventory().getItemInOffHand().getType() != Material.TOTEM_OF_UNDYING;
+                check("live.totem.vanilla-popped-normally", vanillaPopped && !bot.isDead(),
+                        "resurrectEvents=" + resurrectLog.size() + " offHand=" + bot.getInventory().getItemInOffHand().getType()
+                                + " dead=" + bot.isDead());
+                waitTicks(() -> false, 40, () -> {
+                    int unitsNow = armies.armyOfLeader(leaderId).map(a -> a.bots().size()).orElse(-1);
+                    check("live.totem.vanilla-does-not-void-link", unitsNow == units.size() && armies.armyOfLeader(leaderId).isPresent(),
+                            "units before=" + units.size() + " after=" + unitsNow);
+                    liveTotemSlotMovement(bot, army, units, identity);
+                });
+            });
+        });
+    }
+
+    private ItemStack firstTotem(Player bot, TotemIdentity identity) {
+        for (ItemStack item : bot.getInventory().getContents()) {
+            if (identity.isTotemOfNull(item)) {
+                return item;
+            }
+        }
+        return null;
+    }
+
+    private void liveTotemSlotMovement(Player bot, Army army, List<Bot> units, TotemIdentity identity) {
+        ArmyManager armies = host.armies();
+        UUID leaderId = bot.getUniqueId();
+        int slot = -1;
+        for (int i = 0; i < bot.getInventory().getSize(); i++) {
+            if (identity.isTotemOfNull(bot.getInventory().getItem(i))) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot < 0) {
+            check("live.totem.bound-totem-in-inventory", false, "no bound Totem of Null in the client's inventory");
+            liveQuit(bot, army);
+            return;
+        }
+        ItemStack totem = bot.getInventory().getItem(slot).clone();
+        // slot -> off-hand -> slot 5 -> original slot: every move is a real inventory change.
+        bot.getInventory().setItem(slot, null);
+        bot.getInventory().setItemInOffHand(totem);
+        bot.getInventory().setItemInOffHand(null);
+        bot.getInventory().setItem(5, totem);
+        bot.getInventory().setItem(5, null);
+        bot.getInventory().setItem(slot, totem);
+        waitTicks(() -> false, 40, () -> {
+            boolean intact = armies.armyOfLeader(leaderId).isPresent() && armies.armyOfLeader(leaderId).get().bots().size() == units.size();
+            check("live.totem.slot-movement-no-activation", intact, "armyPresent=" + armies.armyOfLeader(leaderId).isPresent());
+            bot.getInventory().setItem(slot, null);
+            bot.getInventory().setItemInOffHand(totem);
+            liveTotemLethal(bot, army, units);
+        });
+    }
+
+    private void liveTotemLethal(Player bot, Army army, List<Bot> units) {
+        ArmyManager armies = host.armies();
+        UUID leaderId = bot.getUniqueId();
+        int before = resurrectLog.size();
+        bot.damage(1000.0);
+        waitTicks(() -> armies.armyOfLeader(leaderId).isEmpty() && resurrectLog.size() > before, 200, () -> {
+            List<String> fresh = resurrectLog.subList(before, resurrectLog.size());
+            long offHandPops = fresh.stream().filter(e -> e.startsWith(leaderId + "|OFF_HAND|false")).count();
+            check("live.totem.custom-resurrect-event-fired", offHandPops == 1,
+                    "resurrect events=" + fresh + " (expected one off-hand, not cancelled)");
+            boolean voided = armies.armyOfLeader(leaderId).isEmpty();
+            boolean npcsGone = units.stream().allMatch(b -> CitizensAPI.getNPCRegistry().getById(b.npcId()) == null);
+            check("live.totem.custom-activation-voids-link", voided && npcsGone,
+                    "armyRemoved=" + voided + " unitNpcsGone=" + npcsGone);
+            check("live.totem.activation-exactly-once", offHandPops == 1 && armies.armyOfLeader(leaderId).isEmpty(),
+                    "off-hand activations=" + offHandPops);
+            check("live.totem.player-survived", !bot.isDead(), "dead=" + bot.isDead() + " health=" + bot.getHealth());
+            liveQuit(bot, army);
+        });
     }
 
     /** The client disconnects. Then the army is deleted and every reference is checked on the server. */
@@ -1133,7 +1236,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                         boolean npcsGone = units.stream().allMatch(b -> CitizensAPI.getNPCRegistry().getById(b.npcId()) == null);
                         boolean registryGone = armies.armyOfLeader(leaderId).isEmpty();
                         check("live.cleanup.army-and-npcs-removed", npcsGone && registryGone,
-                                "armyKeptAfterQuit=" + armyKept + " npcsGone=" + npcsGone + " registryGone=" + registryGone);
+                                "armyPresentBeforeCleanup=" + armyKept + " npcsGone=" + npcsGone + " registryGone=" + registryGone);
                         boolean tickets = units.stream().anyMatch(b -> tn.tickets().holds(b.id()));
                         check("live.cleanup.chunk-tickets-released", !tickets, "units still ticketed=" + tickets);
                         finishSuite();
