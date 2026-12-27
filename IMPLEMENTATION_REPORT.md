@@ -90,6 +90,18 @@ Status: `IMPLEMENTED_AND_LIVE_VERIFIED`. Location: `scripts/ci/test-player/`, `s
 1. **WorldEdit / FAWE runtime.** No runnable Java 21 build for Paper 1.21.11 was found on EngineHub or Modrinth (WorldEdit 7.4.x is class version 69; `-dist` jars are not published for 7.3.19 or 7.4.6). Construction stays `BLOCKED`. This was not re-investigated in the latest phase.
 2. **Signed skin texture.** No signed texture is configured. Applying a skin and checking client-side appearance is not possible without one.
 
+## Army behaviour architecture (Priority 1)
+
+Status: `IMPLEMENTED_AND_UNIT_TESTED` for the state model. Not live verified yet.
+
+- Classes: `core/Bot` (mode, activity, combat target held separately), `core/BotState` (transition table), `core/ArmyManager` (`setMode`, `regroup`, `tickMovement`, `moveBot`), `combat/CombatManager` (`engage`, `release`), `persistence/DataManager` (persists the configured mode only).
+- Configured mode (FOLLOW, GUARD, PASSIVE) is stored in `Bot.mode` and changed only through `Bot.setMode`. Combat, building and regrouping never overwrite it.
+- Mode change during combat takes effect when combat ends. A regroup that arrives during combat resumes after combat. A regroup ends in the unit's configured mode, not always FOLLOW.
+- Navigation ownership is by activity: `ArmyManager.tickMovement` owns FOLLOW, GUARD and REGROUP; `CombatManager` owns COMBAT (its old navigation is cancelled on entry); `BuildManager` owns BUILD. PASSIVE holds position and cancels navigation on switch. This is an explicit owner per activity, not yet a separate per-unit controller object.
+- Unit tests: `core/BotModelTest` (12 tests) and the updated `ArmyRegistryTest`. CI run 52096737669 on `b4803c0`: unit tests total=96 PASS=96 FAIL=0.
+- Not done in this step: a per-unit controller class, failed-navigation recovery, configurable spacing, guard radius enforcement, PASSIVE direct-attack defense policy in `CombatManager`, and live tests for FOLLOW, GUARD, PASSIVE and REGROUP.
+- Limitation: the teleport in `moveBot` (distance above 40 blocks) is still a recovery path and not yet removed.
+
 ## Remaining work
 
 Not done in this phase, in order of priority:
