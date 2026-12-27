@@ -1497,7 +1497,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     /** Own-army commands take effect, and another leader's command only reaches that leader's own army. */
     private void commandIsolation(Army a, Army b, Army c) {
         try {
-            Bot victim = b.bots().get(0);
+            Bot victim = b.bots().iterator().next();
             long passive = sendCommand(clientDir(LEADERS[1]), "chat", ",\"text\":\"/null passive\"");
             awaitAckFrom(clientDir(LEADERS[1]), passive, 200, "multi.command.passive-sent", ack ->
                     waitTicks(() -> false, 40, () -> {
