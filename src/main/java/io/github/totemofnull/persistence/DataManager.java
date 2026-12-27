@@ -82,7 +82,7 @@ public final class DataManager {
                 }
                 Location loc = armies.locationOf(bot);
                 bots.add(new BotRecord(bot.id(), bot.npcId(), bot.rank(), bot.username(), bot.leaderProfile(),
-                        durableState(bot.state()), loc == null ? null : StoredLocation.of(loc)));
+                        durableState(bot.mode()), loc == null ? null : StoredLocation.of(loc)));
             }
             armyRecords.add(new ArmyRecord(army.id(), army.leader(), army.mode(),
                     army.guardPoint() == null ? null : StoredLocation.of(army.guardPoint()), bots));
@@ -95,7 +95,7 @@ public final class DataManager {
         return new Snapshot(armyRecords, builds);
     }
 
-    /** Transient states are stored as the activity they resume into. */
+    /** Only the configured mode is persisted. Activities (combat, building, regrouping) are never stored. */
     static BotState durableState(BotState state) {
         return switch (state) {
             case GUARD -> BotState.GUARD;

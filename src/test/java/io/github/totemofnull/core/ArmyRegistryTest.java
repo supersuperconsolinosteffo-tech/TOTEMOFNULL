@@ -60,8 +60,9 @@ class ArmyRegistryTest {
         assertTrue(bot.transitionTo(BotState.COMBAT));
         assertTrue(bot.returnFromCombat());
         assertEquals(BotState.BUILD, bot.state(), "construction must resume after combat");
-        assertTrue(bot.transitionTo(BotState.GUARD), "a building unit may return to GUARD");
-        assertEquals(BotState.GUARD, bot.state());
+        assertFalse(bot.transitionTo(BotState.GUARD), "a building unit returns only to its own configured mode");
+        assertTrue(bot.transitionTo(BotState.FOLLOW), "a building unit may return to its own mode");
+        assertEquals(BotState.FOLLOW, bot.state());
     }
 
     @Test

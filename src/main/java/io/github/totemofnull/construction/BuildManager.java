@@ -108,11 +108,11 @@ public final class BuildManager {
         return session;
     }
 
-    /** Builders resume the army-wide activity (FOLLOW, GUARD or PASSIVE) when construction ends. */
+    /** Builders resume their own configured mode (FOLLOW, GUARD or PASSIVE) when construction ends. */
     private void returnToArmyMode(Army army) {
         for (Bot bot : army.bots()) {
             if (bot.state() == BotState.BUILD || bot.state() == BotState.BUILD_PAUSED) {
-                bot.transitionTo(army.mode());
+                bot.transitionTo(bot.mode());
             }
         }
     }

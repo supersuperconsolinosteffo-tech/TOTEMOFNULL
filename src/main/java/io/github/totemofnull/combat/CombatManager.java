@@ -77,6 +77,10 @@ public final class CombatManager {
         for (Bot bot : army.bots()) {
             if (bot.transitionTo(BotState.COMBAT)) {
                 bot.setCombatTarget(living.getUniqueId());
+                NPC npc = armies.npc(bot);
+                if (npc != null && npc.isSpawned()) {
+                    npc.getNavigator().cancelNavigation();
+                }
             }
         }
         plugin.getLogger().log(Level.FINE, "Army {0} engaged {1}: {2}", new Object[]{army.id(), attacker.getName(), reason});

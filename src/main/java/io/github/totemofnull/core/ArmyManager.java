@@ -142,7 +142,11 @@ public final class ArmyManager {
         return created;
     }
 
-    /** Changes the army-wide mode: FOLLOW, GUARD or PASSIVE. Bots in combat, building or regrouping keep their activity. */
+    /**
+     * Changes the army-wide mode and applies it to every unit. Idle and regrouping units switch at once,
+     * units in combat resume the new mode afterwards, and building units use it when construction ends.
+     * PASSIVE units stop navigating immediately.
+     */
     public void setMode(Army army, BotState mode) {
         if (mode != BotState.FOLLOW && mode != BotState.GUARD && mode != BotState.PASSIVE) {
             throw new IllegalArgumentException("Unsupported army mode: " + mode);
@@ -155,8 +159,10 @@ public final class ArmyManager {
             }
         }
         for (Bot bot : army.bots()) {
-            if (bot.state() == BotState.FOLLOW || bot.state() == BotState.GUARD || bot.state() == BotState.PASSIVE) {
-                bot.transitionTo(mode);
+            bot.setMode(mode);
+            NPC npc = npc(bot);
+            if (mode == BotState.PASSIVE && npc != null && npc.isSpawned()) {
+                npc.getNavigator().cancelNavigation();
             }
         }
     }
@@ -165,7 +171,9 @@ public final class ArmyManager {
     public void regroup(Army army) {
         army.setTarget(null);
         for (Bot bot : army.bots()) {
-            if (bot.state() != BotState.REGROUP && bot.state().isActive()) {
+            if (bot.state() == BotState.COMBAT) {
+                bot.redirectAfterCombat(BotState.REGROUP);
+            } else if (bot.state() != BotState.REGROUP && bot.state().isActive()) {
                 bot.transitionTo(BotState.REGROUP);
             }
         }
@@ -207,7 +215,11 @@ public final class ArmyManager {
         registry.removeBot(bot);
     }
 
-    /** Movement for every non-combat, non-building unit. Called on a short fixed interval. */
+    /**
+     * Movement owner for idle and regrouping units. Called on a short fixed interval.
+     * COMBAT, BUILD and BUILD_PAUSED units are not moved here; their own controllers own navigation.
+     * PASSIVE units hold position and are not moved.
+     */
     public void tickMovement() {
         for (Army army : registry.armies()) {
             Player leader = Bukkit.getPlayer(army.leader());
@@ -216,8 +228,9 @@ public final class ArmyManager {
             }
             List<Bot> movers = new ArrayList<>();
             for (Bot bot : army.bots()) {
-                if (bot.state() == BotState.FOLLOW || bot.state() == BotState.PASSIVE
-                        || bot.state() == BotState.GUARD || bot.state() == BotState.REGROUP) {
+                BotState s = bot.state();
+                boolean idleMover = (s == BotState.FOLLOW || s == BotState.GUARD) && bot.mode() == s;
+                if (s == BotState.REGROUP || idleMover) {
                     movers.add(bot);
                 }
             }
@@ -249,7 +262,7 @@ public final class ArmyManager {
 
         if (bot.state() == BotState.REGROUP && entity.getLocation().distance(leaderLoc) <= settings.followDistance + REGROUP_ARRIVAL) {
             npc.getNavigator().cancelNavigation();
-            bot.transitionTo(BotState.FOLLOW);
+            bot.transitionTo(bot.mode());
             return;
         }
         if (entity.getWorld() != spot.getWorld() || entity.getLocation().distance(spot) > TELEPORT_DISTANCE) {

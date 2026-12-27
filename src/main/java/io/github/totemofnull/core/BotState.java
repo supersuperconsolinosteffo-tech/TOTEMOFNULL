@@ -4,9 +4,10 @@ import java.util.EnumSet;
 import java.util.Set;
 
 /**
- * Individual bot states with validated transitions. Combat always takes
- * priority over construction, and construction is never active at the same
- * time as combat for the same bot.
+ * Individual bot states with validated transitions. FOLLOW, GUARD and PASSIVE are the configured
+ * modes; COMBAT, BUILD, BUILD_PAUSED and REGROUP are temporary activities; DEAD is terminal.
+ * Combat always takes priority over construction and regrouping, and construction is never active
+ * at the same time as combat for the same bot.
  */
 public enum BotState {
     FOLLOW,
@@ -48,7 +49,7 @@ public enum BotState {
                     || target == FOLLOW || target == GUARD || target == PASSIVE;
             case BUILD_PAUSED -> target == BUILD || target == COMBAT || target == REGROUP
                     || target == FOLLOW || target == GUARD || target == PASSIVE;
-            case REGROUP -> target == FOLLOW;
+            case REGROUP -> target == FOLLOW || target == GUARD || target == PASSIVE || target == COMBAT;
             case DEAD -> false;
         };
     }
