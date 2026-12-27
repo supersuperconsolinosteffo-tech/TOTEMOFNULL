@@ -25,7 +25,7 @@ The harness is a separate test-only plugin (`functional-tests/`, `TotemOfNullFun
 
 Each check logs `FT|phase|name|PASS|FAIL|NOT_TESTED|detail`. `scripts/functional-test.sh` exits non-zero on any FAIL or on a missing phase completion.
 
-Latest result (run 52079137608, commit 184c5a9 is the harness fix that followed it; see section 5):
+Verified result on the final code commit `c54dc58` (CI run 52079430343, all three jobs green):
 
 **PASS = 46, FAIL = 0, NOT_TESTED = 7**
 
@@ -86,11 +86,11 @@ WorldEdit is therefore a soft dependency and is not installed in the test server
 
 - Unit tests: 52 JUnit 5 tests, all passing (`mvn -B clean verify`).
 - Smoke test: Paper 1.21.11 starts with Citizens, Sentinel and TotemOfNull; each enables; clean shutdown.
-- Functional harness: PASS=46 FAIL=0 NOT_TESTED=7 (run 52079137608).
+- Functional harness: PASS=46 FAIL=0 NOT_TESTED=7 (run 52079430343).
 
 CI jobs (`.github/workflows/build.yml`): `build`, `smoke` and `functional` (needs `build`). Each uploads its logs and results as artifacts.
 
-Commit and run for this report: see the final report message.
+Verified commit: `c54dc58` (code). CI run: https://github.com/supersuperconsolinosteffo-tech/TOTEMOFNULL/actions/runs/52079430343 (build success, smoke success, functional success: PASS=46 FAIL=0 NOT_TESTED=7). The commit after it changes only this report file.
 
 ## 6. Bugs found and fixed in this phase
 
