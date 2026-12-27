@@ -63,9 +63,18 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     private int phase;
     private int failures;
     private TotemOfNullPlugin host;
+    /** Last damage event seen at MONITOR priority (after TotemOfNull's listeners), for diagnostics. */
+    private volatile String lastDamageEvent = "none";
 
     @Override
     public void onEnable() {
+        getServer().getPluginManager().registerEvents(new org.bukkit.event.Listener() {
+            @org.bukkit.event.EventHandler(priority = org.bukkit.event.EventPriority.MONITOR)
+            public void onDamage(org.bukkit.event.entity.EntityDamageByEntityEvent event) {
+                lastDamageEvent = "damager=" + event.getDamager().getType() + " cause=" + event.getCause()
+                        + " cancelled=" + event.isCancelled() + " victim=" + event.getEntity().getType();
+            }
+        }, this);
         Plugin plugin = getServer().getPluginManager().getPlugin("TotemOfNull");
         if (!(plugin instanceof TotemOfNullPlugin tn)) {
             getLogger().severe("FT|0|setup|FAIL|TotemOfNull is not loaded");
@@ -180,7 +189,8 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         double beforeArrow = victim.getHealth();
         victim.damage(4.0, arrow);
         check("friendly-fire.projectile.blocked", victim.getHealth() == beforeArrow,
-                "health " + beforeArrow + " -> " + victim.getHealth() + "; shooter=" + shooter);
+                "health " + beforeArrow + " -> " + victim.getHealth() + "; shooter=" + shooter
+                        + "; event: " + lastDamageEvent);
         arrow.remove();
 
         // Control: a hostile mob must still damage a NULL unit. Uses a unit that took no hit above,
@@ -242,7 +252,10 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             check("restart.npc.no-duplicate." + row[1], copies == 1, "copies=" + copies);
             if (npc != null) {
                 checkChestTrim(npc, NullRank.valueOf(row[1]));
-                check("restart.npc.spawned." + row[1], npc.isSpawned(), "spawned after restart");
+                check("restart.npc.spawned." + row[1], npc.isSpawned(), "spawned after restart; entity="
+                        + (npc.getEntity() == null ? "null" : npc.getEntity().getType() + " at "
+                        + npc.getEntity().getLocation().getBlockX() + "," + npc.getEntity().getLocation().getBlockY()
+                        + "," + npc.getEntity().getLocation().getBlockZ()) + "; stored=" + npc.getStoredLocation());
             }
         }
 

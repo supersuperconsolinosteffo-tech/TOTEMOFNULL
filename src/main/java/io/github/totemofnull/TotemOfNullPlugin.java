@@ -287,9 +287,12 @@ public final class TotemOfNullPlugin extends JavaPlugin {
         if (!npc.isSpawned()) {
             Location location = record.location() == null ? null : record.location().toLocation();
             if (location == null || !npc.spawn(location)) {
-                getLogger().warning("Could not respawn NULL unit " + record.username() + "; it will stay despawned.");
+                getLogger().warning("Could not respawn NULL unit " + record.username() + " (location="
+                        + record.location() + "); it will stay despawned.");
             }
         }
+        getLogger().info("Restored NULL unit " + record.username() + " (NPC " + record.npcId() + ", "
+                + record.rank() + ") spawned=" + npc.isSpawned());
         if (!npc.getName().equals(record.username())) {
             npc.setName(record.username());
         }
