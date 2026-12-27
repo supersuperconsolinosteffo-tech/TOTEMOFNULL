@@ -22,11 +22,12 @@ cd "$ROOT" || exit 1
 SERVER_MAIN="$ROOT/server-functional"
 SERVER_LIVE="$ROOT/server-live"
 SERVER_BEHAVIOUR="$ROOT/server-behaviour"
+SERVER_MULTI="$ROOT/server-multi"
 PHASE_TIMEOUT="${PHASE_TIMEOUT:-300}"
 LIVE_TIMEOUT="${LIVE_TIMEOUT:-480}"
 RESULTS="$ROOT/functional-results.txt"
 SUMMARY="$ROOT/functional-summary.txt"
-PHASES="1 2 3 4 5 6 7"
+PHASES="1 2 3 4 5 6 7 8"
 CONFIG_MAIN="$SERVER_MAIN/plugins/TotemOfNull/config.yml"
 FAILED=0
 
@@ -37,12 +38,16 @@ phase_dir() {
   case "$1" in
     5) echo "$SERVER_LIVE" ;;
     6|7) echo "$SERVER_BEHAVIOUR" ;;
+    8) echo "$SERVER_MULTI" ;;
     *) echo "$SERVER_MAIN" ;;
   esac
 }
 
 # Phases that run a real client.
-needs_client() { case "$1" in 5|6|7) return 0 ;; *) return 1 ;; esac; }
+needs_client() { case "$1" in 5|6|7|8) return 0 ;; *) return 1 ;; esac; }
+
+# Phase 8 leaders: one real client process per leader, each with its own control directory.
+MULTI_LEADERS="FtLeaderA FtLeaderB FtLeaderC"
 
 [ -f server-deps/paper.jar ] || { fail "server-deps/paper.jar missing"; exit 1; }
 [ -f target/TotemOfNull.jar ] || { fail "target/TotemOfNull.jar missing; run mvn package first"; exit 1; }
@@ -87,11 +92,13 @@ wait_for_port() {
 
 BOT_PID=""
 stop_bot() {
-  if [ -n "$BOT_PID" ] && kill -0 "$BOT_PID" 2>/dev/null; then
-    kill "$BOT_PID" 2>/dev/null
-    sleep 1
-    kill -9 "$BOT_PID" 2>/dev/null
-  fi
+  for pid in $BOT_PID; do
+    if kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null
+      sleep 1
+      kill -9 "$pid" 2>/dev/null
+    fi
+  done
   BOT_PID=""
 }
 
@@ -114,11 +121,19 @@ run_phase() {
     printf 'spawn-monsters=false\n' >> "$SERVER_BEHAVIOUR/server.properties"
     timeout="$LIVE_TIMEOUT"
   fi
+  if [ "$n" = "8" ]; then
+    # Fresh directory: three armies are created here and the phase ends with army C removed.
+    prepare_server "$SERVER_MULTI"
+    timeout="$LIVE_TIMEOUT"
+  fi
   if [ "$n" = "7" ]; then
     timeout="$LIVE_TIMEOUT"
     [ -d "$SERVER_BEHAVIOUR/plugins/TotemOfNull/data" ] || fail "phase 7: no saved data from phase 6 in $SERVER_BEHAVIOUR"
   fi
   echo "$n" > "$plugin_dir/phase"
+  if [ "$n" = "8" ]; then
+    rm -rf "$plugin_dir/clients"
+  fi
   if needs_client "$n"; then
     # A client that starts before the harness resets its files would read the previous phase's command file and
     # advance its command counter past this phase's ids. Remove them before the server and client start.
@@ -142,12 +157,24 @@ run_phase() {
   local pid=$!
   if needs_client "$n"; then
     if wait_for_port; then
-      (
-        cd "$ROOT" || exit 1
-        node scripts/ci/test-player/test-player.js --host 127.0.0.1 --port 25565 --username FtLeader \
-          --dir "$plugin_dir" > "$dir/bot.log" 2>&1
-      ) &
-      BOT_PID=$!
+      if [ "$n" = "8" ]; then
+        for name in $MULTI_LEADERS; do
+          mkdir -p "$plugin_dir/clients/$name"
+          (
+            cd "$ROOT" || exit 1
+            node scripts/ci/test-player/test-player.js --host 127.0.0.1 --port 25565 --username "$name" \
+              --dir "$plugin_dir/clients/$name" > "$dir/bot-$name.log" 2>&1
+          ) &
+          BOT_PID="$BOT_PID $!"
+        done
+      else
+        (
+          cd "$ROOT" || exit 1
+          node scripts/ci/test-player/test-player.js --host 127.0.0.1 --port 25565 --username FtLeader \
+            --dir "$plugin_dir" > "$dir/bot.log" 2>&1
+        ) &
+        BOT_PID=$!
+      fi
     else
       fail "phase $n: server port 25565 never opened"
     fi

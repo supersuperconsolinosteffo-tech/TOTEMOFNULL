@@ -164,6 +164,10 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                     phaseBehaviourRestart();
                     return;
                 }
+                case 8 -> {
+                    phaseThreeArmies();
+                    return;
+                }
                 default -> check("phase.known", false, "unknown phase " + phase);
             }
         } catch (RuntimeException | IOException ex) {
@@ -925,18 +929,27 @@ public final class FunctionalTestPlugin extends JavaPlugin {
 
     /** Writes one command for the client (atomic rename) and returns its id. */
     private long sendBot(String action, String extraJson) throws IOException {
+        return sendCommand(getDataFolder().toPath(), action, extraJson);
+    }
+
+    /** Writes one command into a client's control directory. Ids are unique across the whole suite. */
+    private long sendCommand(Path dir, String action, String extraJson) throws IOException {
         long id = ++botCommandId;
         String json = "{\"id\":" + id + ",\"action\":\"" + action + "\"" + extraJson + "}";
-        Path file = controlFile("bot-cmd.json");
-        Path tmp = controlFile("bot-cmd.json.tmp");
+        Path file = dir.resolve("bot-cmd.json");
+        Path tmp = dir.resolve("bot-cmd.json.tmp");
         Files.writeString(tmp, json, StandardCharsets.UTF_8);
         Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         return id;
     }
 
     private BotAck readAck() {
+        return readAckFrom(getDataFolder().toPath());
+    }
+
+    private BotAck readAckFrom(Path dir) {
         try {
-            String raw = Files.readString(controlFile("bot-ack.json"), StandardCharsets.UTF_8);
+            String raw = Files.readString(dir.resolve("bot-ack.json"), StandardCharsets.UTF_8);
             Matcher id = ACK_ID.matcher(raw);
             Matcher ok = ACK_OK.matcher(raw);
             Matcher detail = ACK_DETAIL.matcher(raw);
@@ -952,11 +965,15 @@ public final class FunctionalTestPlugin extends JavaPlugin {
 
     /** Waits for the client's acknowledgement of command {@code id}. A missing ack fails the named check. */
     private void awaitAck(long id, int maxTicks, String checkName, Consumer<BotAck> then) {
+        awaitAckFrom(getDataFolder().toPath(), id, maxTicks, checkName, then);
+    }
+
+    private void awaitAckFrom(Path dir, long id, int maxTicks, String checkName, Consumer<BotAck> then) {
         waitTicks(() -> {
-            BotAck a = readAck();
+            BotAck a = readAckFrom(dir);
             return a != null && a.id() == id;
         }, maxTicks, () -> {
-            BotAck a = readAck();
+            BotAck a = readAckFrom(dir);
             if (a == null || a.id() != id) {
                 check(checkName, false, "no acknowledgement for command " + id + " within " + maxTicks + " ticks");
                 finishSuite();
@@ -1340,6 +1357,313 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         String summary() {
             return decisions.isEmpty() ? "no Sentinel decision for npc " + npcId : String.join(",", decisions);
         }
+    }
+
+    // ---------------------------------------------------------------- phase 8: three simultaneous armies
+
+    /** Three real clients, one per leader. Each has its own control directory under plugin data/clients/<name>. */
+    private static final String[] LEADERS = {"FtLeaderA", "FtLeaderB", "FtLeaderC"};
+
+    private Path clientDir(String client) {
+        return getDataFolder().toPath().resolve("clients").resolve(client);
+    }
+
+    /** Evidence for one army, written into the FT log so the report can list each army's measured state. */
+    private String armyEvidence(String letter, Army army) {
+        String members = army.bots().stream().map(b -> b.username() + "/" + b.rank() + "/npc" + b.npcId()
+                + "/" + b.mode() + "/tickets=" + (host.tickets().holds(b.id()) ? 1 : 0))
+                .collect(Collectors.joining(", "));
+        return "army=" + letter + " id=" + army.id() + " leader=" + army.leader() + " mode=" + army.mode()
+                + " members=" + army.bots().size() + " [" + members + "]";
+    }
+
+    /**
+     * Three simultaneous armies on a real server. Each leader is a connected Player that spawns its army through the
+     * real chat command. Isolation is then checked with real commands and real lethal hits: a bound Totem in each
+     * leader's off-hand is popped by a real lethal Bukkit damage, so the EntityResurrectEvent is the real one.
+     */
+    private void phaseThreeArmies() throws IOException {
+        Bukkit.getPluginManager().registerEvents(new LiveDamageRecorder(), this);
+        for (String client : LEADERS) {
+            Path dir = clientDir(client);
+            Files.createDirectories(dir);
+            Files.deleteIfExists(dir.resolve("bot-ack.json"));
+            Files.deleteIfExists(dir.resolve("bot-cmd.json"));
+        }
+        waitTicks(() -> LEADERS.length == onlineLeaders().size(), 2400, () -> {
+            List<Player> players = onlineLeaders();
+            check("multi.clients.joined-as-players", players.size() == LEADERS.length,
+                    "online=" + players.stream().map(Player::getName).toList());
+            if (players.size() != LEADERS.length) {
+                finishSuite();
+                return;
+            }
+            for (Player p : players) {
+                p.setOp(true);
+            }
+            spawnArmies(0, new ArrayList<>());
+        });
+    }
+
+    private List<Player> onlineLeaders() {
+        List<Player> players = new ArrayList<>();
+        for (String name : LEADERS) {
+            Player p = Bukkit.getPlayerExact(name);
+            if (p != null) {
+                players.add(p);
+            }
+        }
+        return players;
+    }
+
+    /** Spawns the armies one leader after another; each uses the real `/null spawn` chat command. */
+    private void spawnArmies(int index, List<Army> spawned) {
+        if (index == LEADERS.length) {
+            afterThreeArmiesSpawned(spawned);
+            return;
+        }
+        String client = LEADERS[index];
+        Player leader = Bukkit.getPlayerExact(client);
+        try {
+            long id = sendCommand(clientDir(client), "chat", ",\"text\":\"/null spawn 2 soldier\"");
+            awaitAckFrom(clientDir(client), id, 200, "multi.spawn.chat-sent." + client, ack ->
+                    waitTicks(() -> armyOf(leader).map(a -> a.bots().size() == 2).orElse(false), 600, () -> {
+                        Optional<Army> army = armyOf(leader);
+                        check("multi.spawn.army-created." + client, army.isPresent() && army.get().bots().size() == 2,
+                                army.map(a -> "units=" + a.bots().size()).orElse("no army for " + leader.getName()));
+                        if (army.isEmpty()) {
+                            finishSuite();
+                            return;
+                        }
+                        List<Army> next = new ArrayList<>(spawned);
+                        next.add(army.get());
+                        spawnArmies(index + 1, next);
+                    }));
+        } catch (IOException ex) {
+            check("multi.spawn.chat-sent." + client, false, ex.toString());
+            finishSuite();
+        }
+    }
+
+    private Optional<Army> armyOf(Player leader) {
+        return leader == null ? Optional.empty() : host.armies().armyOfLeader(leader.getUniqueId());
+    }
+
+    private void afterThreeArmiesSpawned(List<Army> armies) {
+        ArmyManager registry = host.armies();
+        Army a = armies.get(0);
+        Army b = armies.get(1);
+        Army c = armies.get(2);
+        Set<UUID> armyIds = armies.stream().map(Army::id).collect(Collectors.toSet());
+        Set<UUID> leaders = armies.stream().map(Army::leader).collect(Collectors.toSet());
+        check("multi.armies.three-distinct", armyIds.size() == 3 && leaders.size() == 3
+                && registry.armies().size() == 3, "armyIds=" + armyIds.size() + " leaders=" + leaders.size()
+                + " registered=" + registry.armies().size());
+
+        Set<Integer> npcIds = new java.util.HashSet<>();
+        boolean allSpawned = true;
+        for (Army army : armies) {
+            for (Bot bot : army.bots()) {
+                npcIds.add(bot.npcId());
+                NPC npc = registry.npc(bot);
+                allSpawned &= npc != null && npc.isSpawned();
+            }
+        }
+        check("multi.npcs.six-unique-and-spawned", npcIds.size() == 6 && allSpawned,
+                "npcIds=" + npcIds + " allSpawned=" + allSpawned);
+
+        boolean owned = true;
+        for (Army army : armies) {
+            for (Bot bot : army.bots()) {
+                NPC npc = registry.npc(bot);
+                owned &= npc != null && npc.getEntity() != null
+                        && registry.botOfEntity(npc.getEntity()).map(found -> found.id().equals(bot.id())).orElse(false)
+                        && army.id().equals(registry.registry().armyOfBot(bot).map(Army::id).orElse(null));
+            }
+        }
+        check("multi.ownership.registry-isolated", owned, "every unit resolves to exactly its own army");
+
+        for (Army army : armies) {
+            check("multi.evidence." + letterOf(army, armies), true, armyEvidence(letterOf(army, armies), army));
+        }
+        // Defer the command and activation checks until the armies have settled after spawning.
+        waitTicks(() -> false, 60, () -> commandIsolation(a, b, c));
+    }
+
+    private String letterOf(Army army, List<Army> armies) {
+        return String.valueOf((char) ('A' + armies.indexOf(army)));
+    }
+
+    /** Own-army commands take effect, and another leader's command only reaches that leader's own army. */
+    private void commandIsolation(Army a, Army b, Army c) {
+        try {
+            Bot victim = b.bots().get(0);
+            long passive = sendCommand(clientDir(LEADERS[1]), "chat", ",\"text\":\"/null passive\"");
+            awaitAckFrom(clientDir(LEADERS[1]), passive, 200, "multi.command.passive-sent", ack ->
+                    waitTicks(() -> false, 40, () -> {
+                        check("multi.modes.own-command-applies", b.mode() == BotState.PASSIVE
+                                && a.mode() == BotState.FOLLOW && c.mode() == BotState.FOLLOW,
+                                "A=" + a.mode() + " B=" + b.mode() + " C=" + c.mode());
+                        try {
+                            long promote = sendCommand(clientDir(LEADERS[0]), "chat",
+                                    ",\"text\":\"/null promote " + victim.username() + " general\"");
+                            awaitAckFrom(clientDir(LEADERS[0]), promote, 200, "multi.command.cross-army-promote-sent", ack2 ->
+                                    waitTicks(() -> false, 40, () -> {
+                                        check("multi.command.cross-army-promote-refused",
+                                                victim.rank() == NullRank.SOLDIER && b.bots().contains(victim),
+                                                "victim=" + victim.username() + " rank=" + victim.rank());
+                                        restoreModeThenVoidLink(a, b, c);
+                                    }));
+                        } catch (IOException ex) {
+                            check("multi.command.cross-army-promote-sent", false, ex.toString());
+                            finishSuite();
+                        }
+                    }));
+        } catch (IOException ex) {
+            check("multi.command.passive-sent", false, ex.toString());
+            finishSuite();
+        }
+    }
+
+    private void restoreModeThenVoidLink(Army a, Army b, Army c) {
+        try {
+            long follow = sendCommand(clientDir(LEADERS[1]), "chat", ",\"text\":\"/null follow\"");
+            awaitAckFrom(clientDir(LEADERS[1]), follow, 200, "multi.command.follow-restored-sent", ack ->
+                    waitTicks(() -> b.mode() == BotState.FOLLOW, 200, () -> {
+                        check("multi.modes.restored-own-command", b.mode() == BotState.FOLLOW,
+                                "B=" + b.mode());
+                        voidLinkLeader(0, a, b, c);
+                    }));
+        } catch (IOException ex) {
+            check("multi.command.follow-restored-sent", false, ex.toString());
+            finishSuite();
+        }
+    }
+
+    /**
+     * Activates the bound Totem of leader {@code index} with a real lethal hit and checks that only that army is gone.
+     * Leaders are processed one by one; each step checks every army that is still expected to be present.
+     */
+    private void voidLinkLeader(int index, Army a, Army b, Army c) {
+        List<Army> armies = List.of(a, b, c);
+        if (index == 2) {
+            // Leader C is the last one; it is cleaned up after the isolation checks.
+            finalCleanup(a, b, c);
+            return;
+        }
+        Army target = armies.get(index);
+        Player leader = Bukkit.getPlayerExact(LEADERS[index]);
+        if (leader == null) {
+            check("multi.voidlink." + letterOf(target, armies) + ".leader-online", false, "no Player " + LEADERS[index]);
+            finishSuite();
+            return;
+        }
+        boolean given = host.commandExecutor().giveTotem(Bukkit.getConsoleSender(), leader);
+        check("multi.voidlink." + letterOf(target, armies) + ".totem-given", given && holdsBoundTotem(leader),
+                "given=" + given);
+        // The bound Totem is moved from its slot into the off-hand (a real inventory move), so only one copy exists.
+        TotemIdentity identity = new TotemIdentity(host);
+        int slot = -1;
+        for (int i = 0; i < leader.getInventory().getSize(); i++) {
+            if (identity.isTotemOfNull(leader.getInventory().getItem(i))) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot >= 0) {
+            ItemStack bound = leader.getInventory().getItem(slot).clone();
+            leader.getInventory().setItem(slot, null);
+            leader.getInventory().setItemInOffHand(bound);
+        }
+        int before = resurrectLog.size();
+        UUID victimId = target.leader();
+        waitTicks(() -> false, 10, () -> {
+            leader.damage(1000.0);
+            waitTicks(() -> host.armies().armyOfLeader(victimId).isEmpty() && resurrectLog.size() > before, 200, () -> {
+                String letter = letterOf(target, armies);
+                List<String> fresh = resurrectLog.subList(before, resurrectLog.size());
+                long offHand = fresh.stream().filter(e -> e.startsWith(victimId + "|OFF_HAND|false")).count();
+                check("multi.voidlink." + letter + ".resurrect-event-once", offHand == 1, "events=" + fresh);
+                check("multi.voidlink." + letter + ".army-removed", host.armies().armyOfLeader(victimId).isEmpty()
+                        && host.armies().army(target.id()).isEmpty(), "armyId=" + target.id());
+                boolean npcsGone = target.bots().stream().allMatch(bt -> CitizensAPI.getNPCRegistry().getById(bt.npcId()) == null);
+                boolean ticketsGone = target.bots().stream().noneMatch(bt -> host.tickets().holds(bt.id()));
+                check("multi.voidlink." + letter + ".npcs-and-tickets-removed", npcsGone && ticketsGone,
+                        "npcsGone=" + npcsGone + " ticketsGone=" + ticketsGone);
+                check("multi.voidlink." + letter + ".leader-survived", !leader.isDead(),
+                        "dead=" + leader.isDead() + " health=" + leader.getHealth());
+                for (int other = 0; other < armies.size(); other++) {
+                    if (other == index) {
+                        continue;
+                    }
+                    Army o = armies.get(other);
+                    String ol = letterOf(o, armies);
+                    if (other < index) {
+                        // Armies removed by earlier activations must stay removed.
+                        check("multi.voidlink." + letter + ".army-" + ol + "-stays-removed",
+                                host.armies().army(o.id()).isEmpty(), "armyId=" + o.id());
+                        continue;
+                    }
+                    boolean intact = host.armies().army(o.id()).isPresent() && o.bots().size() == 2
+                            && o.bots().stream().allMatch(bt -> {
+                                NPC npc = host.armies().npc(bt);
+                                return npc != null && npc.isSpawned() && host.tickets().holds(bt.id());
+                            });
+                    check("multi.voidlink." + letter + ".army-" + ol + "-intact", intact, armyEvidence(ol, o));
+                }
+                // Repeated lethal hit with no bound Totem left: no Void Link may fire and nothing may be removed again.
+                leader.getInventory().setItemInOffHand(null);
+                int idle = resurrectLog.size();
+                leader.damage(1000.0);
+                waitTicks(() -> false, 60, () -> {
+                    boolean noChange = resurrectLog.size() == idle && armiesSurvive(armies, index);
+                    check("multi.voidlink." + letter + ".repeat-without-totem-is-noop", noChange,
+                            "new resurrect events=" + (resurrectLog.size() - idle));
+                    voidLinkLeader(index + 1, a, b, c);
+                });
+            });
+        });
+    }
+
+    private boolean holdsBoundTotem(Player leader) {
+        return firstTotem(leader, new TotemIdentity(host)) != null;
+    }
+
+    /** True when every army other than {@code dead} is still registered and has its units. */
+    private boolean armiesSurvive(List<Army> armies, int dead) {
+        for (int i = 0; i < armies.size(); i++) {
+            if (i != dead && host.armies().army(armies.get(i).id()).isEmpty()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Leader C is removed through the normal army deletion path, and every reference is checked. */
+    private void finalCleanup(Army a, Army b, Army c) {
+        // Quit the clients first so no Player keeps a reference to the army being removed.
+        try {
+            for (String client : LEADERS) {
+                sendCommand(clientDir(client), "quit", "");
+            }
+        } catch (IOException ex) {
+            check("multi.cleanup.quit-sent", false, ex.toString());
+        }
+        waitTicks(() -> onlineLeaders().isEmpty(), 200, () -> {
+            check("multi.cleanup.clients-disconnected", onlineLeaders().isEmpty(), "online=" + onlineLeaders().size());
+            boolean cIntact = host.armies().army(c.id()).isPresent() && c.bots().size() == 2;
+            check("multi.lifecycle.army-c-intact-until-cleanup", cIntact, armyEvidence("C", c));
+            List<Bot> cBots = List.copyOf(c.bots());
+            host.armies().destroyArmy(c);
+            boolean gone = cBots.stream().allMatch(bt -> CitizensAPI.getNPCRegistry().getById(bt.npcId()) == null)
+                    && host.armies().army(c.id()).isEmpty();
+            boolean noTickets = cBots.stream().noneMatch(bt -> host.tickets().holds(bt.id()));
+            check("multi.lifecycle.army-c-removed-completely", gone && noTickets,
+                    "npcsGone=" + gone + " ticketsGone=" + noTickets);
+            check("multi.lifecycle.no-army-left", host.armies().armies().isEmpty(),
+                    "armies=" + host.armies().armies().size());
+            finishSuite();
+        });
     }
 
     private void check(String name, boolean ok, String detail) {

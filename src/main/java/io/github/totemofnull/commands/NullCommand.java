@@ -9,6 +9,7 @@ import io.github.totemofnull.construction.SchematicLoader;
 import io.github.totemofnull.construction.SchematicParser;
 import io.github.totemofnull.core.Army;
 import io.github.totemofnull.core.ArmyManager;
+import io.github.totemofnull.core.CanonicalUuid;
 import io.github.totemofnull.core.Bot;
 import io.github.totemofnull.core.BotState;
 import io.github.totemofnull.npc.NullRank;
@@ -86,7 +87,7 @@ public final class NullCommand implements CommandExecutor {
             case "killall" -> killAll(sender);
             case "promote" -> promote(sender, args);
             case "give" -> give(sender, args);
-            case "voidlink" -> voidLinkRecall(sender);
+            case "voidlink" -> voidLinkRecall(sender, args);
             default -> usage(sender);
         };
     }
@@ -334,19 +335,31 @@ public final class NullCommand implements CommandExecutor {
         return identity.isTotemOfNull(player.getInventory().getItemInOffHand());
     }
 
-    private boolean voidLinkRecall(CommandSender sender) {
+    /**
+     * ADMIN_RECALL: {@code /null voidlink <leader-uuid>}. The army is selected only by the leader's canonical UUID.
+     * Names, partial UUIDs and non-canonical spellings are rejected, so an identifier can never resolve to a different
+     * army. The console may run it. Cleanup is the same {@link VoidLinkManager#trigger} path as a Totem activation.
+     */
+    private boolean voidLinkRecall(CommandSender sender, String[] args) {
         if (!sender.hasPermission("totemofnull.admin")) {
             return fail(sender, "Missing permission totemofnull.admin.");
+        }
+        if (args.length != 2) {
+            return fail(sender, "Usage: /null voidlink <leader-uuid>");
         }
         if (settings.voidLinkMode != VoidLinkMode.ADMIN_RECALL) {
             return fail(sender, "The Void Link mode is not ADMIN_RECALL in the configuration.");
         }
-        Optional<Army> army = ownArmy(sender);
+        UUID leader = CanonicalUuid.parse(args[1]).orElse(null);
+        if (leader == null) {
+            return fail(sender, "'" + args[1] + "' is not a canonical leader UUID; no army was recalled.");
+        }
+        Optional<Army> army = armies.armyOfLeader(leader);
         if (army.isEmpty()) {
-            return fail(sender, "You do not command an army.");
+            return fail(sender, "No army is led by " + leader + "; nothing was recalled.");
         }
         int removed = voidLink.trigger(army.get(), "administrative recall by " + sender.getName());
-        sender.sendMessage(PREFIX + "Void Link executed. " + removed + " unit(s) severed.");
+        sender.sendMessage(PREFIX + "Void Link executed for leader " + leader + ". " + removed + " unit(s) severed.");
         return true;
     }
 
