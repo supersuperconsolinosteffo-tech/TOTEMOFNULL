@@ -32,6 +32,7 @@ import net.citizensnpcs.api.CitizensAPI;
 import net.citizensnpcs.api.npc.NPC;
 import net.citizensnpcs.api.npc.NPCRegistry;
 import org.bukkit.Bukkit;
+import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -286,6 +287,12 @@ public final class TotemOfNullPlugin extends JavaPlugin {
         }
         if (!npc.isSpawned()) {
             Location location = record.location() == null ? null : record.location().toLocation();
+            if (location != null) {
+                // Without a nearby player the chunk stays unloaded and Citizens cannot spawn the unit into it.
+                // A plugin ticket keeps the chunk loaded for the lifetime of the restored unit.
+                Chunk chunk = location.getWorld().getChunkAt(location);
+                chunk.addPluginChunkTicket(this);
+            }
             if (location == null || !npc.spawn(location)) {
                 getLogger().warning("Could not respawn NULL unit " + record.username() + " (location="
                         + record.location() + "); it will stay despawned.");
