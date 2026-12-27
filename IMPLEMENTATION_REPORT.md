@@ -61,4 +61,6 @@ Not done in this milestone: rank weapons and off-hand progression, live command 
 
 ## Diagnostics
 
-The harness still logs the `FT-DIAG` line for the last damage event and the restore chunk lines from the restore path. They are kept as failure diagnostics; the functional summary and the full log make them unnecessary for pass/fail.
+- The friendly-fire projectile check records the last damage event (damager, cause, cancelled, victim) in its detail, so a failure is diagnosable from `functional-results.txt`.
+- The restore path logs each restored unit (NPC id, entity state, location). These lines are kept because restore failures are otherwise hard to see.
+- The `FT-DIAG` timeline logging was removed earlier in this milestone's history; it is not present in the current harness.
