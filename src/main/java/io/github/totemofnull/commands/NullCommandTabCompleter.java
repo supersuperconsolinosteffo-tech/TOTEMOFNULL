@@ -11,14 +11,29 @@ import org.bukkit.entity.Player;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /** Tab completion for {@code /null}. Only offers options the sender is allowed to use. */
 public final class NullCommandTabCompleter implements TabCompleter {
 
-    private static final List<String> SUBCOMMANDS = List.of(
-            "spawn", "follow", "guard", "passive", "regroup", "build", "killall", "promote", "give", "voidlink");
+    /** Permission needed for each subcommand. Options the sender may not use are never offered. */
+    private static final Map<String, String> PERMISSIONS = new LinkedHashMap<>();
+
+    static {
+        PERMISSIONS.put("spawn", "totemofnull.spawn");
+        PERMISSIONS.put("follow", "totemofnull.follow");
+        PERMISSIONS.put("guard", "totemofnull.guard");
+        PERMISSIONS.put("passive", "totemofnull.passive");
+        PERMISSIONS.put("regroup", "totemofnull.regroup");
+        PERMISSIONS.put("build", "totemofnull.build");
+        PERMISSIONS.put("killall", "totemofnull.killall");
+        PERMISSIONS.put("promote", "totemofnull.promote");
+        PERMISSIONS.put("give", "totemofnull.admin");
+        PERMISSIONS.put("voidlink", "totemofnull.admin");
+    }
 
     private final ArmyManager armies;
     private final SchematicLoader schematics;
@@ -30,10 +45,23 @@ public final class NullCommandTabCompleter implements TabCompleter {
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
+        if (!sender.hasPermission("totemofnull.use")) {
+            return List.of();
+        }
         if (args.length == 1) {
-            return filter(SUBCOMMANDS, args[0]);
+            List<String> allowed = new ArrayList<>();
+            for (Map.Entry<String, String> entry : PERMISSIONS.entrySet()) {
+                if (sender.hasPermission(entry.getValue())) {
+                    allowed.add(entry.getKey());
+                }
+            }
+            return filter(allowed, args[0]);
         }
         String sub = args[0].toLowerCase(Locale.ROOT);
+        String needed = PERMISSIONS.get(sub);
+        if (needed == null || !sender.hasPermission(needed)) {
+            return List.of();
+        }
         switch (sub) {
             case "spawn" -> {
                 if (args.length == 2) {
@@ -87,5 +115,4 @@ public final class NullCommandTabCompleter implements TabCompleter {
         return options.stream().filter(o -> o.toLowerCase(Locale.ROOT).startsWith(lower)).toList();
     }
 
-    /** Ranks that can be used as promotion targets. */
 }

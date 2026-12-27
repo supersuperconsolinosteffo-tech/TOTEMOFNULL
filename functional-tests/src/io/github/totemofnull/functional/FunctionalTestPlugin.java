@@ -31,6 +31,13 @@ import org.bukkit.damage.DamageType;
 import org.bukkit.scheduler.BukkitRunnable;
 import io.github.totemofnull.core.ChunkTicketManager;
 import java.util.function.BooleanSupplier;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.util.Set;
+import org.bukkit.command.CommandSender;
+import org.bukkit.permissions.Permission;
+import io.github.totemofnull.totem.TotemIdentity;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ArmorMeta;
 import org.bukkit.inventory.meta.trim.ArmorTrim;
@@ -115,6 +122,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             switch (phase) {
                 case 1 -> {
                     phaseCreate();
+                    phaseCommands();
                     Army armyB = phaseIsolationPhaseOne();
                     phaseChunkMovement(armyB, this::finishSuite);
                     return;
@@ -180,7 +188,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                     bot.username());
             check("ownership.registered." + rankName, armies.botOfEntity(npc.getEntity()).isPresent()
                     && armies.armyOfLeader(LEADER).map(a -> a.id().equals(army.id())).orElse(false), "army " + army.id());
-            checkChestTrim(npc, bot.rank());
+            checkChestTrim(npc, bot.rank(), "equipment");
             checkNoThorns(npc, rankName);
             checkWeapon(npc, bot.rank(), "equipment");
             state.append(bot.npcId()).append('|').append(bot.rank().name()).append('|')
@@ -194,7 +202,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         check("promotion.rank-and-name", promotee.rank() == NullRank.GENERAL && promotedName.equals(promotee.username())
                 && promotedNpc.getName().equals(promotedName), "rank=" + promotee.rank() + " name=" + promotedName);
         checkWeapon(promotedNpc, NullRank.GENERAL, "equipment.promotee.after");
-        checkChestTrim(promotedNpc, NullRank.GENERAL);
+        checkChestTrim(promotedNpc, NullRank.GENERAL, "equipment.promotee.after");
         checkNoThorns(promotedNpc, "promotee");
         state.append(promotee.npcId()).append('|').append(promotee.rank().name()).append('|')
                 .append(promotee.username()).append('\n');
@@ -304,7 +312,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             long copies = countNpcsNamed(registry, row[2]);
             check("restart.npc.no-duplicate." + tag, copies == 1, "copies=" + copies);
             if (npc != null) {
-                checkChestTrim(npc, NullRank.valueOf(row[1]));
+                checkChestTrim(npc, NullRank.valueOf(row[1]), "restart.equipment." + tag);
                 checkWeapon(npc, NullRank.valueOf(row[1]), "restart.equipment." + tag);
                 check("restart.npc.spawned." + tag, npc.isSpawned(), "spawned after restart; entity="
                         + (npc.getEntity() == null ? "null" : npc.getEntity().getType() + " at "
@@ -341,6 +349,179 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             }
         }
         check("void-link.persisted.no-orphan-npcs", leftovers == 0, "orphaned NPCs: " + leftovers);
+    }
+
+    // ---------------------------------------------------------------- commands (phase 1)
+
+    private static final Set<String> ALL_PERMISSIONS = Set.of("totemofnull.use", "totemofnull.spawn",
+            "totemofnull.follow", "totemofnull.guard", "totemofnull.passive", "totemofnull.regroup",
+            "totemofnull.build", "totemofnull.killall", "totemofnull.promote", "totemofnull.admin");
+
+    /**
+     * Commands are dispatched through Bukkit's command map, so the real CommandExecutor and TabCompleter run. The
+     * senders are non-player CommandSenders that record their messages and answer permission checks from a set.
+     * Player-only paths need a connected Player and are reported as NOT_TESTED, not simulated.
+     */
+    private void phaseCommands() {
+        ArmyManager armies = host.armies();
+        Recorder none = new Recorder(Set.of());
+        Recorder basic = new Recorder(Set.of("totemofnull.use"));
+        Recorder followOnly = new Recorder(Set.of("totemofnull.use", "totemofnull.follow"));
+        Recorder admin = new Recorder(ALL_PERMISSIONS);
+
+        expectMessage("cmd.permission.use-denied", none, "null spawn 1", "do not have permission");
+        expectMessage("cmd.permission.spawn-denied", basic, "null spawn 1", "Missing permission totemofnull.spawn");
+        expectMessage("cmd.permission.build-denied", basic, "null build x", "Missing permission totemofnull.build");
+        expectMessage("cmd.permission.killall-denied", basic, "null killall", "Missing permission totemofnull.killall");
+        expectMessage("cmd.permission.give-denied", basic, "null give Someone", "Missing permission totemofnull.admin");
+        expectMessage("cmd.usage.no-arguments", admin, "null", "Usage:");
+        expectMessage("cmd.usage.unknown-subcommand", admin, "null bogus", "Usage:");
+        expectMessage("cmd.spawn.requires-player", admin, "null spawn 2", "Only players can spawn");
+        expectMessage("cmd.follow.requires-army", admin, "null follow", "do not command an army");
+        expectMessage("cmd.guard.requires-army", admin, "null guard", "do not command an army");
+        expectMessage("cmd.passive.requires-army", admin, "null passive", "do not command an army");
+        expectMessage("cmd.regroup.requires-army", admin, "null regroup", "do not command an army");
+        expectMessage("cmd.killall.requires-army", admin, "null killall", "do not command an army");
+        expectMessage("cmd.build.requires-player", admin, "null build test", "Only players can start a build");
+        expectMessage("cmd.promote.usage", admin, "null promote", "Usage: /null promote");
+        expectMessage("cmd.promote.requires-army", admin, "null promote Nobody general", "do not command an army");
+        expectMessage("cmd.give.usage", admin, "null give", "Usage: /null give");
+        expectMessage("cmd.give.offline-target", admin, "null give NoSuchPlayerHere", "is not online");
+        expectMessage("cmd.voidlink.wrong-mode", admin, "null voidlink", "not ADMIN_RECALL");
+
+        // Real console sender: a spawn request from the console must have no effect on the world.
+        int before = armies.registry().takenUsernames().size();
+        Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "null spawn 2");
+        int after = armies.registry().takenUsernames().size();
+        check("cmd.console.spawn-has-no-effect", before == after, "units before=" + before + " after=" + after);
+
+        // Tab completion through the registered command, filtered by the sender's permissions.
+        List<String> all = completions(admin, "");
+        check("tab.subcommands.admin-sees-all", all.size() == 10, "offered " + all);
+        List<String> follow = completions(followOnly, "");
+        check("tab.subcommands.hides-unauthorized", follow.equals(List.of("follow")), "offered " + follow);
+        check("tab.subcommands.basic-sees-none", completions(basic, "").isEmpty(), "offered " + completions(basic, ""));
+        check("tab.give.hidden-without-admin", completions(followOnly, "give ").isEmpty(),
+                "offered " + completions(followOnly, "give "));
+        check("tab.promote.no-army-names-for-console", completions(admin, "promote ").isEmpty(),
+                "offered " + completions(admin, "promote "));
+
+        // Service entry point for /null give on a real Player object (a Citizens NPC is a Player instance).
+        Bot unit = phaseOneArmyBots.get(0);
+        Entity unitEntity = living(unit);
+        if (!(unitEntity instanceof Player target)) {
+            check("cmd.give.service.player-object", false, "unit entity is " + unitEntity.getType());
+            return;
+        }
+        check("cmd.give.service.first-grant", host.commandExecutor().giveTotem(admin.sender(), target)
+                && host.commandExecutor().holdsNullTotem(target), "first give to a Player object");
+        int held = countNullTotems(target);
+        boolean second = host.commandExecutor().giveTotem(admin.sender(), target);
+        check("cmd.give.service.no-duplicate", !second && countNullTotems(target) == held && held == 1,
+                "second give accepted=" + second + " totems=" + countNullTotems(target));
+        // The give created an army for the NPC's UUID. It is removed again so the persisted state stays unchanged.
+        armies.armyOfLeader(target.getUniqueId()).ifPresent(armies::destroyArmy);
+        target.getInventory().clear();
+        notTested("cmd.player-sender.spawn-and-mode-success", "needs a connected Player sender; the harness has no"
+                + " player client. Requires a protocol-level test client (for example a headless client that joins"
+                + " the offline-mode server) to send /null as a real player");
+        notTested("cmd.player-sender.permission-with-real-player", "needs a connected Player with a permission set;"
+                + " same prerequisite as above");
+        notTested("cmd.spawn.invalid-count-as-player", "argument validation for a player sender needs a Player");
+    }
+
+    private int countNullTotems(Player player) {
+        int count = 0;
+        TotemIdentity identity = new TotemIdentity(host);
+        for (ItemStack item : player.getInventory().getContents()) {
+            if (identity.isTotemOfNull(item)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private void expectMessage(String id, Recorder sender, String line, String expected) {
+        Bukkit.dispatchCommand(sender.sender(), line);
+        String text = sender.text();
+        check(id, text.contains(expected), "line '" + line + "' -> " + (text.isEmpty() ? "no message" : text));
+    }
+
+    private List<String> completions(Recorder sender, String line) {
+        org.bukkit.command.PluginCommand command = Bukkit.getPluginCommand("null");
+        String[] args = line.isEmpty() ? new String[]{""} : line.split(" ", -1);
+        List<String> result = command == null ? List.of() : command.tabComplete(sender.sender(), "null", args);
+        return result == null ? List.of() : result;
+    }
+
+    /** Non-player CommandSender that records messages and answers permission checks from a fixed set. */
+    private static final class Recorder implements InvocationHandler {
+        private final Set<String> permissions;
+        private final List<String> messages = new ArrayList<>();
+        private final CommandSender proxy;
+
+        Recorder(Set<String> permissions) {
+            this.permissions = permissions;
+            this.proxy = (CommandSender) Proxy.newProxyInstance(CommandSender.class.getClassLoader(),
+                    new Class<?>[]{CommandSender.class}, this);
+        }
+
+        CommandSender sender() {
+            return proxy;
+        }
+
+        String text() {
+            return String.join("\n", messages);
+        }
+
+        @Override
+        public Object invoke(Object self, Method method, Object[] args) {
+            switch (method.getName()) {
+                case "sendMessage" -> {
+                    for (Object arg : args) {
+                        if (arg instanceof String s) {
+                            messages.add(s);
+                        } else if (arg instanceof String[] lines) {
+                            messages.addAll(List.of(lines));
+                        }
+                    }
+                    return null;
+                }
+                case "hasPermission" -> {
+                    Object node = args[0];
+                    String name = node instanceof String s ? s : ((Permission) node).getName();
+                    return permissions.contains(name);
+                }
+                case "getName" -> {
+                    return "FunctionalTestSender";
+                }
+                case "isOp" -> {
+                    return false;
+                }
+                case "getServer" -> {
+                    return Bukkit.getServer();
+                }
+                case "equals" -> {
+                    return self == args[0];
+                }
+                case "hashCode" -> {
+                    return System.identityHashCode(self);
+                }
+                case "toString" -> {
+                    return "FunctionalTestSender";
+                }
+                default -> {
+                    Class<?> type = method.getReturnType();
+                    if (type == boolean.class) {
+                        return false;
+                    }
+                    if (type == int.class) {
+                        return 0;
+                    }
+                    return null;
+                }
+            }
+        }
     }
 
     // ---------------------------------------------------------------- isolation (phases 1 and 4)
@@ -575,7 +756,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         return count;
     }
 
-    private void checkChestTrim(NPC npc, NullRank rank) {
+    private void checkChestTrim(NPC npc, NullRank rank, String idPrefix) {
         ItemStack chest = npc.getOrAddTrait(Equipment.class).get(Equipment.EquipmentSlot.CHESTPLATE);
         String expectedMaterial = switch (rank) {
             case GENERAL -> "redstone";
@@ -586,7 +767,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         boolean ok = chest != null && chest.getType() == Material.NETHERITE_CHESTPLATE && trim != null
                 && trim.getMaterial().getKey().getKey().equals(expectedMaterial)
                 && trim.getPattern().getKey().getKey().equals(ArmorTrimSpec.PATTERN.toLowerCase());
-        check("equipment.chest-trim." + rank.name(), ok, "expected netherite armor, trim " + expectedMaterial + "/flow");
+        check(idPrefix + ".chest-trim." + rank.name(), ok, "expected netherite armor, trim " + expectedMaterial + "/flow");
     }
 
     /** One expected item: its material and enchantment levels by key. */

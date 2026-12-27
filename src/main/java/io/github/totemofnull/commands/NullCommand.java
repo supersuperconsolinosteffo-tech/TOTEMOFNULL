@@ -13,6 +13,7 @@ import io.github.totemofnull.core.Bot;
 import io.github.totemofnull.core.BotState;
 import io.github.totemofnull.npc.NullRank;
 import io.github.totemofnull.totem.NullTotemFactory;
+import io.github.totemofnull.totem.TotemIdentity;
 import io.github.totemofnull.totem.VoidLinkManager;
 import io.github.totemofnull.totem.VoidLinkMode;
 import org.bukkit.Bukkit;
@@ -49,11 +50,12 @@ public final class NullCommand implements CommandExecutor {
     private final SchematicLoader schematics;
     private final NullTotemFactory totems;
     private final VoidLinkManager voidLink;
+    private final TotemIdentity identity;
     private final Map<UUID, Boolean> pendingBuildLock = new ConcurrentHashMap<>();
 
     public NullCommand(Plugin plugin, PluginSettings settings, ArmyManager armies, CombatManager combat,
                        BuildManager builds, SchematicLoader schematics, NullTotemFactory totems,
-                       VoidLinkManager voidLink) {
+                       VoidLinkManager voidLink, TotemIdentity identity) {
         this.plugin = plugin;
         this.settings = settings;
         this.armies = armies;
@@ -62,6 +64,7 @@ public final class NullCommand implements CommandExecutor {
         this.schematics = schematics;
         this.totems = totems;
         this.voidLink = voidLink;
+        this.identity = identity;
     }
 
     @Override
@@ -89,11 +92,11 @@ public final class NullCommand implements CommandExecutor {
     }
 
     private boolean spawn(CommandSender sender, String[] args) {
-        if (!(sender instanceof Player player)) {
-            return fail(sender, "Only players can spawn an army.");
-        }
         if (!sender.hasPermission("totemofnull.spawn")) {
             return fail(sender, "Missing permission totemofnull.spawn.");
+        }
+        if (!(sender instanceof Player player)) {
+            return fail(sender, "Only players can spawn an army.");
         }
         if (args.length < 2) {
             return fail(sender, "Usage: /null spawn <number> [soldier|general]");
@@ -301,6 +304,17 @@ public final class NullCommand implements CommandExecutor {
         if (target == null) {
             return fail(sender, "Player '" + args[1] + "' is not online.");
         }
+        return giveTotem(sender, target);
+    }
+
+    /**
+     * Gives one Totem of Null bound to the target's army. A target that already holds an identified Totem of Null
+     * (in any inventory slot, including the off-hand) is refused, so a give never duplicates a custom Totem.
+     */
+    public boolean giveTotem(CommandSender sender, Player target) {
+        if (holdsNullTotem(target)) {
+            return fail(sender, target.getName() + " already holds a Totem of Null; no second one was given.");
+        }
         Army army = armies.getOrCreateArmy(target.getUniqueId());
         ItemStack totem = totems.create(army.id(), target.getUniqueId());
         Map<Integer, ItemStack> leftover = target.getInventory().addItem(totem);
@@ -308,6 +322,16 @@ public final class NullCommand implements CommandExecutor {
         target.sendMessage(PREFIX + "You received a Totem of Null bound to your army.");
         sender.sendMessage(PREFIX + "Gave a Totem of Null to " + target.getName() + ".");
         return true;
+    }
+
+    /** True when any slot of the player's inventory holds an identified Totem of Null. */
+    public boolean holdsNullTotem(Player player) {
+        for (ItemStack item : player.getInventory().getContents()) {
+            if (identity.isTotemOfNull(item)) {
+                return true;
+            }
+        }
+        return identity.isTotemOfNull(player.getInventory().getItemInOffHand());
     }
 
     private boolean voidLinkRecall(CommandSender sender) {

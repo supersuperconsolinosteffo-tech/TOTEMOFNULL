@@ -65,6 +65,7 @@ public final class TotemOfNullPlugin extends JavaPlugin {
     private boolean restored;
     private VoidLinkManager voidLink;
     private ChunkTicketManager tickets;
+    private NullCommand commandExecutor;
 
     @Override
     public void onEnable() {
@@ -111,7 +112,9 @@ public final class TotemOfNullPlugin extends JavaPlugin {
         getServer().getPluginManager().registerEvents(new PlayerQuitListener(armies, combat, builds), this);
         getServer().getPluginManager().registerEvents(new NullTotemListener(this, settings, identity, armies, voidLink), this);
 
-        NullCommand executor = new NullCommand(this, settings, armies, combat, builds, schematics, totemFactory, voidLink);
+        NullCommand executor = new NullCommand(this, settings, armies, combat, builds, schematics, totemFactory, voidLink,
+                identity);
+        commandExecutor = executor;
         var command = getCommand("null");
         if (command == null) {
             getLogger().severe("Command 'null' is missing from plugin.yml; disabling.");
@@ -381,6 +384,11 @@ public final class TotemOfNullPlugin extends JavaPlugin {
     /** Void Link service. Null until the plugin has enabled. */
     public VoidLinkManager voidLink() {
         return voidLink;
+    }
+
+    /** The {@code /null} executor. Exposed for functional tests that exercise service entry points. */
+    public NullCommand commandExecutor() {
+        return commandExecutor;
     }
 
     public ChunkTicketManager tickets() {
