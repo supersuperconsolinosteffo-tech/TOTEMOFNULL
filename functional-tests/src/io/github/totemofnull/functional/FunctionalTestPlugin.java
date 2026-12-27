@@ -1382,6 +1382,11 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         return Bukkit.getPlayerExact(BOT_NAME);
     }
 
+    private String describeLeader() {
+        Location l = leaderNow();
+        return l == null ? "offline" : fmt(l.getX()) + "," + fmt(l.getY()) + "," + fmt(l.getZ());
+    }
+
     private Location leaderNow() {
         Player p = livePlayer();
         return p == null ? null : p.getLocation();
@@ -1397,13 +1402,55 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         Map<UUID, Location> out = new LinkedHashMap<>();
         if (army != null) {
             for (Bot bot : army.bots()) {
-                Location at = host.armies().locationOf(bot);
-                if (at != null) {
-                    out.put(bot.id(), at.clone());
+                NPC npc = host.armies().npc(bot);
+                // Only a spawned NPC has a live position; a stored location is not a measurement.
+                if (npc != null && npc.isSpawned() && npc.getEntity() != null) {
+                    out.put(bot.id(), npc.getEntity().getLocation().clone());
                 }
             }
         }
         return out;
+    }
+
+    /** Per-unit diagnostics for a failing check: spawned flag, live position, configured mode, activity, navigation. */
+    private String describeUnits(Army army) {
+        if (army == null) {
+            return "no army";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Bot bot : army.bots()) {
+            NPC npc = host.armies().npc(bot);
+            boolean spawned = npc != null && npc.isSpawned() && npc.getEntity() != null;
+            sb.append(" [").append(bot.username()).append(" spawned=").append(spawned);
+            if (spawned) {
+                Location at = npc.getEntity().getLocation();
+                sb.append(" at=").append(fmt(at.getX())).append(',').append(fmt(at.getY())).append(',')
+                        .append(fmt(at.getZ())).append(" nav=").append(npc.getNavigator().isNavigating());
+            }
+            sb.append(" mode=").append(bot.mode()).append(" state=").append(bot.state()).append(']');
+        }
+        return sb.toString();
+    }
+
+    /** Requires the client to have spawned: the client only acts once its own entity exists. */
+    private Step clientReady(String tag) {
+        return next -> {
+            try {
+                long id = sendBot("status", "");
+                awaitAck(id, 600, "behaviour.client-ready." + tag, ack -> {
+                    boolean spawned = ack.raw().contains("\"spawned\":true");
+                    check("behaviour.client-ready." + tag, spawned, abbreviate(ack.raw()));
+                    if (spawned) {
+                        next.run();
+                    } else {
+                        finishSuite();
+                    }
+                });
+            } catch (IOException ex) {
+                check("behaviour.client-ready." + tag, false, ex.toString());
+                finishSuite();
+            }
+        };
     }
 
     private static double distance(Location a, Location b) {
@@ -1530,6 +1577,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             bot.teleport(new Location(world, BASE_X, y, BASE_Z));
         }));
         s.add(pause(60));
+        s.add(clientReady("start"));
 
         // Four units are spawned through the real chat command.
         s.add(say("spawn", "/null spawn 4 soldier"));
@@ -1554,7 +1602,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         s.add(pause(140));
         s.add(verify(this::checkFollowFirstWalk));
         s.add(verify(() -> memo.put("p1", unitLocations(liveArmy()))));
-        s.add(walk("north", 180, 2000));
+        s.add(walk("north", 0, 2000));
         s.add(pause(100));
         s.add(verify(this::checkFollowRepath));
 
@@ -1565,7 +1613,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             memo.put("pp", unitLocations(liveArmy()));
             memo.put("lp", leaderNow().clone());
         }));
-        s.add(walk("south", 0, 2500));
+        s.add(walk("south", 180, 2500));
         s.add(pause(120));
         s.add(verify(this::checkPassiveHold));
         s.add(verify(() -> memo.put("pr", unitLocations(liveArmy()))));
@@ -1667,7 +1715,8 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         double avgZNow = avgZ(now.values());
         double far = maxDistanceFrom(leader, now.values());
         check("behaviour.follow.repath-after-second-move", avgZBefore - avgZNow >= 1.5 && far <= KEEP_UP_LIMIT,
-                "averageZ " + fmt(avgZBefore) + " -> " + fmt(avgZNow) + " maxDistanceToLeader=" + fmt(far));
+                "averageZ " + fmt(avgZBefore) + " -> " + fmt(avgZNow) + " maxDistanceToLeader=" + fmt(far)
+                        + " leader=" + describeLeader() + describeUnits(liveArmy()));
     }
 
     private void checkPassiveHold() {
@@ -1875,7 +1924,8 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         Army army = liveArmy();
         double far = maxDistanceFrom(leaderNow(), unitLocations(army).values());
         check("behaviour.guard.follow-cancels-guard", allUnits(army, BotState.FOLLOW) && far <= KEEP_UP_LIMIT,
-                "FOLLOW=" + allUnits(army, BotState.FOLLOW) + " maxDistanceToLeader=" + fmt(far));
+                "FOLLOW=" + allUnits(army, BotState.FOLLOW) + " maxDistanceToLeader=" + fmt(far)
+                        + " leader=" + describeLeader() + describeUnits(army));
     }
 
     private void checkGuardReassigned() {
@@ -1883,7 +1933,9 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         Location guard = army == null ? null : army.guardPoint();
         double far = guard == null ? Double.MAX_VALUE : maxDistanceFrom(guard, unitLocations(army).values());
         check("behaviour.guard.reassigned-holds-area", guard != null && far <= GUARD_RADIUS + 1.0
-                && allUnits(army, BotState.GUARD), "maxDistanceFromGuard=" + fmt(far));
+                && allUnits(army, BotState.GUARD), "maxDistanceFromGuard=" + fmt(far)
+                        + " guard=" + (guard == null ? "none" : fmt(guard.getX()) + "," + fmt(guard.getZ()))
+                        + describeUnits(army));
         if (guard != null) {
             try {
                 Files.writeString(controlFile(GUARD_FILE), guard.getWorld().getName() + " " + guard.getX() + " "
@@ -1925,6 +1977,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         awaitLivePlayer(bot -> {
             Location expected = readGuardExpected();
             List<Step> s = new ArrayList<>();
+            s.add(clientReady("restart"));
             s.add(waitThen(() -> liveArmy() != null && liveArmy().bots().size() == 4, 600, () -> {
                 Army army = liveArmy();
                 check("behaviour.restart.army-restored", army != null && army.bots().size() == 4,

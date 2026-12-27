@@ -113,8 +113,9 @@ function attackNearest(cmd) {
   swing();
 }
 
-// Holds the forward movement key for `ms` milliseconds, facing `yaw` degrees (Minecraft convention: yaw 0 faces +z,
-// yaw -90 faces +x). The client really moves; the server then reports the new position through its own packets.
+// Holds the forward movement key for `ms` milliseconds, facing `yaw` degrees. The mineflayer convention is that the
+// view direction is (-sin yaw, -cos yaw): yaw 0 faces north (-z), 180 south (+z), -90 east (+x), 90 west (-x).
+// The client really moves; the server then reports the new position through its own packets.
 function walk(cmd) {
   const yaw = (Number(cmd.yaw) || 0) * Math.PI / 180;
   const ms = Math.max(100, Math.min(Number(cmd.ms) || 1000, 10000));
