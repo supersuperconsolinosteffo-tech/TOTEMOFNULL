@@ -778,7 +778,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     }
 
     /** Polls {@code condition} every 2 ticks for at most {@code maxTicks}; {@code then} gets whether it became true. */
-    private void waitTicksOutcome(BooleanSupplier condition, int maxTicks, java.util.function.BooleanConsumer then) {
+    private void waitTicksOutcome(BooleanSupplier condition, int maxTicks, Consumer<Boolean> then) {
         new BukkitRunnable() {
             private int elapsed;
 
@@ -1860,7 +1860,6 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         };
     }
 
-    /** Waits until the condition holds or the limit passes, then runs the verification body. */
     /**
      * Waits for {@code condition}. A timeout is a recorded FAIL, not a silent continue: the body still runs so the
      * state is captured in the report, and the failure stays in the result file.
