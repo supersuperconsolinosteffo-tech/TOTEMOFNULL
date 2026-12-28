@@ -942,6 +942,17 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             }
         }
 
+        /** Hostile mobs spawned near the behaviour scenario, with their spawn reason: names what attacked the leader. */
+        @EventHandler
+        public void onSpawn(org.bukkit.event.entity.CreatureSpawnEvent event) {
+            if (event.getEntity() instanceof org.bukkit.entity.Enemy
+                    && event.getLocation().getX() > -200 && event.getLocation().getX() < 300) {
+                hostileSpawns.add("tick" + Bukkit.getCurrentTick() + " " + event.getEntityType() + " "
+                        + event.getSpawnReason() + " at=" + fmt(event.getLocation().getX()) + ","
+                        + fmt(event.getLocation().getZ()) + (event.isCancelled() ? " cancelled" : ""));
+            }
+        }
+
         @EventHandler
         public void onJoin(org.bukkit.event.player.PlayerJoinEvent event) {
             if (event.getPlayer().getName().equals(BOT_NAME)) {
@@ -960,6 +971,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     private int leaderDeaths;
     private final List<String> leaderDamageLog = new ArrayList<>();
     private final List<String> leaderLifecycle = new ArrayList<>();
+    private final List<String> hostileSpawns = new ArrayList<>();
 
     private final class LiveDamageRecorder implements Listener {
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = false)
@@ -2266,7 +2278,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         check("behaviour.passive.leader-moved", leaderMoved >= 4.0, "leaderMoved=" + fmt(leaderMoved));
         check("behaviour.passive.units-hold-position", maxMoved <= 0.75, "maxUnitDisplacement=" + fmt(maxMoved)
                 + " leaderMoved=" + fmt(leaderMoved) + " moves=" + perUnitMoves(army, pp, now)
-                + " leaderLifecycle=" + leaderLifecycle + describeUnits(army));
+                + " leaderLifecycle=" + leaderLifecycle + " hostileSpawns=" + hostileSpawns + describeUnits(army));
         check("behaviour.passive.configured-mode-kept", allUnits(army, BotState.PASSIVE)
                 && army.mode() == BotState.PASSIVE, "states PASSIVE=" + allUnits(army, BotState.PASSIVE));
     }
@@ -2429,7 +2441,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 "FOLLOW=" + allUnits(army, BotState.FOLLOW) + " minDisplacement=" + fmt(minMoved)
                         + " maxDistanceToLeader=" + fmt(far) + " leader=" + describeLeader()
                         + " leaderAtSample=" + memo.get("pdLeader") + " leaderDamage=" + leaderDamageLog
-                        + " leaderLifecycle=" + leaderLifecycle
+                        + " leaderLifecycle=" + leaderLifecycle + " hostileSpawns=" + hostileSpawns
                         + " trace=" + gapTrace + describeUnits(army));
     }
 
@@ -2493,7 +2505,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         double far = maxDistanceFrom(leaderNow(), unitLocations(army).values());
         check("behaviour.guard.follow-cancels-guard", allUnits(army, BotState.FOLLOW) && far <= KEEP_UP_LIMIT,
                 "FOLLOW=" + allUnits(army, BotState.FOLLOW) + " maxDistanceToLeader=" + fmt(far)
-                        + " leader=" + describeLeader() + " leaderLifecycle=" + leaderLifecycle + describeUnits(army));
+                        + " leader=" + describeLeader() + " leaderLifecycle=" + leaderLifecycle + " hostileSpawns=" + hostileSpawns + describeUnits(army));
     }
 
     private void checkGuardReassigned() {
@@ -2503,7 +2515,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         check("behaviour.guard.reassigned-holds-area", guard != null && far <= GUARD_RADIUS + 1.0
                 && allUnits(army, BotState.GUARD), "maxDistanceFromGuard=" + fmt(far)
                         + " guard=" + (guard == null ? "none" : fmt(guard.getX()) + "," + fmt(guard.getZ()))
-                        + " leaderLifecycle=" + leaderLifecycle + describeUnits(army));
+                        + " leaderLifecycle=" + leaderLifecycle + " hostileSpawns=" + hostileSpawns + describeUnits(army));
         if (guard != null) {
             try {
                 Files.writeString(controlFile(GUARD_FILE), guard.getWorld().getName() + " " + guard.getX() + " "
