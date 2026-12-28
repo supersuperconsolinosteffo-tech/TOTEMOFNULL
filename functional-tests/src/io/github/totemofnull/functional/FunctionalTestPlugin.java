@@ -108,6 +108,18 @@ public final class FunctionalTestPlugin extends JavaPlugin {
 
     @Override
     public void onEnable() {
+        // Natural hostile spawns made the behaviour scenarios non-deterministic: CI c5b9346 and 895b702 recorded
+        // dozens of NATURAL SLIME spawns around the scenario, and a slime killed the unarmoured leader. The
+        // harness spawns its own combat fixtures with a non-natural reason, so only NATURAL hostiles are cancelled.
+        getServer().getPluginManager().registerEvents(new org.bukkit.event.Listener() {
+            @org.bukkit.event.EventHandler(priority = org.bukkit.event.EventPriority.LOWEST)
+            public void onSpawn(org.bukkit.event.entity.CreatureSpawnEvent event) {
+                if (event.getEntity() instanceof org.bukkit.entity.Enemy
+                        && event.getSpawnReason() == org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.NATURAL) {
+                    event.setCancelled(true);
+                }
+            }
+        }, this);
         getServer().getPluginManager().registerEvents(new org.bukkit.event.Listener() {
             @org.bukkit.event.EventHandler(priority = org.bukkit.event.EventPriority.MONITOR)
             public void onDamage(org.bukkit.event.entity.EntityDamageByEntityEvent event) {
