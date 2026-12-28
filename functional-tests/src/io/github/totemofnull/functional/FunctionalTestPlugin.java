@@ -1064,11 +1064,29 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             z.setMaxHealth(200.0);
             z.setHealth(200.0);
         });
+        sendLeaderAttack(bot, army, zombie, 1);
+    }
+
+    /** Client attack attempts allowed while the client has not yet received the zombie's spawn packet. */
+    private static final int CLIENT_SIGHT_ATTEMPTS = 5;
+
+    /**
+     * Sends the client's attack command. The client can attack only a mob it has already received. The spawn packet
+     * may still be in flight when the command arrives, so a "no entity" reply is retried a bounded number of times,
+     * 20 ticks apart. Any other failure is reported at once.
+     */
+    private void sendLeaderAttack(Player bot, Army army, Zombie zombie, int attempt) {
+        ArmyManager armies = host.armies();
+        UUID leaderId = bot.getUniqueId();
         UUID zombieId = zombie.getUniqueId();
         try {
             long id = sendBot("attackNearest", ",\"target\":\"zombie\",\"times\":3,\"range\":3.5,\"intervalMs\":700");
             awaitAck(id, 600, "live.bot.client-attack-sent", ack -> {
-                check("live.bot.client-attack-sent", ack.ok(), ack.detail());
+                if (!ack.ok() && attempt < CLIENT_SIGHT_ATTEMPTS && ack.detail().contains("no entity named zombie")) {
+                    waitTicks(() -> false, 20, () -> sendLeaderAttack(bot, army, zombie, attempt + 1));
+                    return;
+                }
+                check("live.bot.client-attack-sent", ack.ok(), ack.detail() + " attempt=" + attempt);
                 waitTicks(() -> countDamage(r -> r.fromLeader() && !r.cancelled() && r.victim().equals(zombieId)) > 0,
                         200, () -> {
                             long leaderHits = countDamage(r -> r.fromLeader() && !r.cancelled() && r.victim().equals(zombieId));
