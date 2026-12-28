@@ -275,7 +275,10 @@ public final class ArmyManager {
             radius = settings.followDistance;
         }
         double arrival = regroup ? REGROUP_ARRIVAL : FOLLOW_ARRIVAL;
-        IntFunction<Location> goal = attempt -> ringPosition(anchor, (index + attempt) % count, count, radius);
+        // A retry keeps the unit on its own ring slot and widens the ring. Moving onto a neighbour's slot would stack
+        // two units on one spot once the neighbour arrived there.
+        IntFunction<Location> goal = attempt -> ringPosition(anchor, index, count,
+                PathSegments.retryRadius(radius, attempt));
         UnitNavigator.Outcome outcome = navigator.drive(bot, npc, MovementPolicy.Owner.MOVEMENT, goal, arrival,
                 MOVEMENT_TICK_INTERVAL);
         if (regroup && outcome == UnitNavigator.Outcome.ARRIVED) {

@@ -2286,6 +2286,8 @@ public final class FunctionalTestPlugin extends JavaPlugin {
 
     private void checkFollowCombatHits() {
         UUID zid = (UUID) memo.get("zid");
+        // The leader's own swings must land first: without them the army has nothing to engage.
+        check("behaviour.combat.leader-hit-mob", leaderHitsOn(zid) > 0, "leader hits on the mob=" + leaderHitsOn(zid));
         long hits = unitHitsOn(zid);
         check("behaviour.combat.units-assist-during-follow", hits > 0, "unit hits on the mob=" + hits
                 + " armyEngaged=" + (liveArmy() != null && liveArmy().target() != null));

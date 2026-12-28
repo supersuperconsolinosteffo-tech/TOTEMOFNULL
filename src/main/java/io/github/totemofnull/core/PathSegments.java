@@ -14,7 +14,17 @@ public final class PathSegments {
     /** Distance at which an intermediate waypoint counts as reached. The final goal uses the caller's arrival. */
     public static final double WAYPOINT_ARRIVAL = 2.0;
 
+    /** Extra ring radius per failed attempt, so a retry widens the unit's own ring instead of taking a neighbour's. */
+    public static final double RETRY_RADIUS_STEP = 1.0;
+    /** Failed attempts beyond this do not widen the ring further. */
+    public static final int MAX_RETRY_RINGS = 3;
+
     private PathSegments() {
+    }
+
+    /** Ring radius for a unit after {@code failedAttempts} failed paths: the base radius plus one step per failure. */
+    public static double retryRadius(double baseRadius, int failedAttempts) {
+        return baseRadius + RETRY_RADIUS_STEP * Math.min(Math.max(0, failedAttempts), MAX_RETRY_RINGS);
     }
 
     /** True when a goal at this distance must be reached through waypoints. */

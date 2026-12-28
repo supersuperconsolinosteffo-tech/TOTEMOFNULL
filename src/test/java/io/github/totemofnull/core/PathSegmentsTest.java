@@ -38,4 +38,13 @@ class PathSegmentsTest {
         assertEquals(PathSegments.SEGMENT_LENGTH, length, 1e-9);
         assertTrue(length < 100.0);
     }
+
+    @Test
+    void retryWidensTheOwnRingWithoutChangingTheSlot() {
+        assertEquals(3.0, PathSegments.retryRadius(3.0, 0), 1e-9);
+        assertEquals(4.0, PathSegments.retryRadius(3.0, 1), 1e-9);
+        assertEquals(6.0, PathSegments.retryRadius(3.0, 3), 1e-9);
+        assertEquals(6.0, PathSegments.retryRadius(3.0, 9), 1e-9, "widening stops after MAX_RETRY_RINGS");
+        assertEquals(3.0, PathSegments.retryRadius(3.0, -1), 1e-9);
+    }
 }
