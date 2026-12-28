@@ -920,13 +920,46 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         public void onDeath(org.bukkit.event.entity.PlayerDeathEvent event) {
             if (event.getEntity().getName().equals(BOT_NAME)) {
                 leaderDeaths++;
+                leaderLifecycle.add("tick" + Bukkit.getCurrentTick() + " DEATH");
                 getLogger().warning("FT leader death #" + leaderDeaths + " at tick " + Bukkit.getCurrentTick());
+            }
+        }
+
+        /** Teleports of the leader with their cause: a jump with no death must be a teleport, respawn or reconnect. */
+        @EventHandler
+        public void onTeleport(org.bukkit.event.player.PlayerTeleportEvent event) {
+            if (event.getPlayer().getName().equals(BOT_NAME)) {
+                leaderLifecycle.add("tick" + Bukkit.getCurrentTick() + " TELEPORT cause=" + event.getCause()
+                        + " from=" + fmt(event.getFrom().getX()) + "," + fmt(event.getFrom().getZ())
+                        + " to=" + fmt(event.getTo().getX()) + "," + fmt(event.getTo().getZ()));
+            }
+        }
+
+        @EventHandler
+        public void onRespawn(org.bukkit.event.player.PlayerRespawnEvent event) {
+            if (event.getPlayer().getName().equals(BOT_NAME)) {
+                leaderLifecycle.add("tick" + Bukkit.getCurrentTick() + " RESPAWN");
+            }
+        }
+
+        @EventHandler
+        public void onJoin(org.bukkit.event.player.PlayerJoinEvent event) {
+            if (event.getPlayer().getName().equals(BOT_NAME)) {
+                leaderLifecycle.add("tick" + Bukkit.getCurrentTick() + " JOIN");
+            }
+        }
+
+        @EventHandler
+        public void onQuit(org.bukkit.event.player.PlayerQuitEvent event) {
+            if (event.getPlayer().getName().equals(BOT_NAME)) {
+                leaderLifecycle.add("tick" + Bukkit.getCurrentTick() + " QUIT");
             }
         }
     }
 
     private int leaderDeaths;
     private final List<String> leaderDamageLog = new ArrayList<>();
+    private final List<String> leaderLifecycle = new ArrayList<>();
 
     private final class LiveDamageRecorder implements Listener {
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = false)
@@ -2232,7 +2265,8 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         double maxMoved = maxDisplacement(pp, now);
         check("behaviour.passive.leader-moved", leaderMoved >= 4.0, "leaderMoved=" + fmt(leaderMoved));
         check("behaviour.passive.units-hold-position", maxMoved <= 0.75, "maxUnitDisplacement=" + fmt(maxMoved)
-                + " leaderMoved=" + fmt(leaderMoved) + " moves=" + perUnitMoves(army, pp, now) + describeUnits(army));
+                + " leaderMoved=" + fmt(leaderMoved) + " moves=" + perUnitMoves(army, pp, now)
+                + " leaderLifecycle=" + leaderLifecycle + describeUnits(army));
         check("behaviour.passive.configured-mode-kept", allUnits(army, BotState.PASSIVE)
                 && army.mode() == BotState.PASSIVE, "states PASSIVE=" + allUnits(army, BotState.PASSIVE));
     }
@@ -2395,6 +2429,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 "FOLLOW=" + allUnits(army, BotState.FOLLOW) + " minDisplacement=" + fmt(minMoved)
                         + " maxDistanceToLeader=" + fmt(far) + " leader=" + describeLeader()
                         + " leaderAtSample=" + memo.get("pdLeader") + " leaderDamage=" + leaderDamageLog
+                        + " leaderLifecycle=" + leaderLifecycle
                         + " trace=" + gapTrace + describeUnits(army));
     }
 
@@ -2458,7 +2493,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         double far = maxDistanceFrom(leaderNow(), unitLocations(army).values());
         check("behaviour.guard.follow-cancels-guard", allUnits(army, BotState.FOLLOW) && far <= KEEP_UP_LIMIT,
                 "FOLLOW=" + allUnits(army, BotState.FOLLOW) + " maxDistanceToLeader=" + fmt(far)
-                        + " leader=" + describeLeader() + describeUnits(army));
+                        + " leader=" + describeLeader() + " leaderLifecycle=" + leaderLifecycle + describeUnits(army));
     }
 
     private void checkGuardReassigned() {
@@ -2468,7 +2503,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         check("behaviour.guard.reassigned-holds-area", guard != null && far <= GUARD_RADIUS + 1.0
                 && allUnits(army, BotState.GUARD), "maxDistanceFromGuard=" + fmt(far)
                         + " guard=" + (guard == null ? "none" : fmt(guard.getX()) + "," + fmt(guard.getZ()))
-                        + describeUnits(army));
+                        + " leaderLifecycle=" + leaderLifecycle + describeUnits(army));
         if (guard != null) {
             try {
                 Files.writeString(controlFile(GUARD_FILE), guard.getWorld().getName() + " " + guard.getX() + " "
