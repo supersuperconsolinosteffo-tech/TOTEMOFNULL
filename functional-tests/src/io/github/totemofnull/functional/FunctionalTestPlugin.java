@@ -1700,6 +1700,16 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     private static final double GUARD_RADIUS = 12.0;
     /** Largest distance from the leader a following unit may have once it has settled. */
     private static final double KEEP_UP_LIMIT = 8.0;
+    /** Leader-to-army gap recorded at each checkpoint of the PASSIVE and resume sequence, for failure diagnostics. */
+    private final List<String> gapTrace = new ArrayList<>();
+
+    private void traceGap(String stage) {
+        Army army = liveArmy();
+        Location leader = leaderNow();
+        double far = army == null || leader == null ? -1 : maxDistanceFrom(leader, unitLocations(army).values());
+        gapTrace.add(stage + "{leader=" + (leader == null ? "none" : fmt(leader.getX()) + "," + fmt(leader.getZ()))
+                + " maxGap=" + fmt(far) + "}");
+    }
 
     /** One scenario step. It must call {@code next} exactly once, possibly later, from a scheduled task. */
     private interface Step {
@@ -2063,6 +2073,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         s.add(say("follow-again", "/null follow"));
         s.add(pause(60));
         s.add(verify(() -> {
+            traceGap("before-follow-again");
             memo.put("pc", unitLocations(liveArmy()));
             memo.put("pcLeader", describeLeader());
         }));
@@ -2174,6 +2185,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         double far = maxDistanceFrom(leaderNow(), now.values());
         check("behaviour.regroup.distant-units-travel", minTravel >= 3.0, "minTravel=" + fmt(minTravel));
         check("behaviour.regroup.spacing", spacing >= 1.0, "minSpacing=" + fmt(spacing));
+        traceGap("regroup-arrived");
         check("behaviour.regroup.arrival-restores-configured-mode", far <= KEEP_UP_LIMIT && allUnits(army, BotState.PASSIVE),
                 "maxDistanceToLeader=" + fmt(far) + " PASSIVE=" + allUnits(army, BotState.PASSIVE));
     }
@@ -2194,6 +2206,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     }
 
     private void checkPassiveNoAssist() {
+        traceGap("after-leader-attack");
         UUID zid = (UUID) memo.get("zid");
         Army army = liveArmy();
         long assists = unitHitsOn(zid);
@@ -2241,6 +2254,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     }
 
     private void checkDefenderReturnsToHold() {
+        traceGap("after-self-defense");
         Army army = liveArmy();
         Map<UUID, Location> now = unitLocations(army);
         Location start = (Location) memo.get("defenderStart");
@@ -2258,8 +2272,10 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         double far = maxDistanceFrom(leaderNow(), now.values());
         check("behaviour.resume.units-follow-again", allUnits(army, BotState.FOLLOW) && minMoved >= 2.0,
                 "minDisplacement=" + fmt(minMoved) + " FOLLOW=" + allUnits(army, BotState.FOLLOW));
+        traceGap("after-follow-walk");
         check("behaviour.resume.units-keep-up", far <= KEEP_UP_LIMIT, "maxDistanceToLeader=" + fmt(far)
-                + " leader=" + describeLeader() + " leaderAtSample=" + memo.get("pcLeader") + describeUnits(army));
+                + " leader=" + describeLeader() + " leaderAtSample=" + memo.get("pcLeader") + " trace=" + gapTrace
+                + describeUnits(army));
     }
 
     private void spawnCombatZombieForFollow() {
