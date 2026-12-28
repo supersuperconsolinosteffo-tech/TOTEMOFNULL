@@ -903,6 +903,19 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     /** "playerUuid|HAND|cancelled" for every EntityResurrectEvent, in order. */
     private final List<String> resurrectLog = new ArrayList<>();
 
+    /** Counts deaths of the scenario leader, so a failed position check can be explained by a respawn. */
+    private final class LeaderDeathRecorder implements Listener {
+        @EventHandler
+        public void onDeath(org.bukkit.event.entity.PlayerDeathEvent event) {
+            if (event.getEntity().getName().equals(BOT_NAME)) {
+                leaderDeaths++;
+                getLogger().warning("FT leader death #" + leaderDeaths + " at tick " + Bukkit.getCurrentTick());
+            }
+        }
+    }
+
+    private int leaderDeaths;
+
     private final class LiveDamageRecorder implements Listener {
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = false)
         public void onDamage(EntityDamageByEntityEvent event) {
@@ -1725,8 +1738,10 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         Army army = liveArmy();
         Location leader = leaderNow();
         double far = army == null || leader == null ? -1 : maxDistanceFrom(leader, unitLocations(army).values());
+        Player p = livePlayer();
+        String health = p == null ? "offline" : fmt(p.getHealth()) + (p.isDead() ? " dead" : "");
         gapTrace.add(stage + "{leader=" + (leader == null ? "none" : fmt(leader.getX()) + "," + fmt(leader.getZ()))
-                + " maxGap=" + fmt(far) + "}");
+                + " health=" + health + " deaths=" + leaderDeaths + " maxGap=" + fmt(far) + "}");
     }
 
     /** One scenario step. It must call {@code next} exactly once, possibly later, from a scheduled task. */
@@ -1802,16 +1817,26 @@ public final class FunctionalTestPlugin extends JavaPlugin {
 
     /** The client swings at the nearest zombie with real attack packets. */
     private Step leaderAttacks(String tag, int times) {
-        return next -> {
-            try {
-                long id = sendBot("attackNearest", ",\"target\":\"zombie\",\"times\":" + times
-                        + ",\"range\":3.5,\"intervalMs\":700");
-                awaitAck(id, 600, "behaviour.leader-attack-sent." + tag, ack -> next.run());
-            } catch (IOException ex) {
-                check("behaviour.leader-attack-sent." + tag, false, ex.toString());
-                finishSuite();
-            }
-        };
+        return next -> sendLeaderAttackStep(tag, times, 1, next);
+    }
+
+    /** Sends the leader's attack; a "no entity" reply means the client has not received the mob yet, so retry (bounded). */
+    private void sendLeaderAttackStep(String tag, int times, int attempt, Runnable next) {
+        try {
+            long id = sendBot("attackNearest", ",\"target\":\"zombie\",\"times\":" + times
+                    + ",\"range\":3.5,\"intervalMs\":700");
+            awaitAck(id, 600, "behaviour.leader-attack-sent." + tag, ack -> {
+                if (!ack.ok() && attempt < CLIENT_SIGHT_ATTEMPTS && ack.detail().contains("no entity named zombie")) {
+                    waitTicks(() -> false, 20, () -> sendLeaderAttackStep(tag, times, attempt + 1, next));
+                    return;
+                }
+                check("behaviour.leader-attack-sent." + tag, ack.ok(), ack.detail() + " attempt=" + attempt);
+                next.run();
+            });
+        } catch (IOException ex) {
+            check("behaviour.leader-attack-sent." + tag, false, ex.toString());
+            finishSuite();
+        }
     }
 
     private Player livePlayer() {
@@ -1859,6 +1884,10 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             return "no army";
         }
         StringBuilder sb = new StringBuilder();
+        UUID target = army.target();
+        Entity targetEntity = target == null ? null : Bukkit.getEntity(target);
+        sb.append(" armyTarget=").append(target).append(" targetAlive=")
+                .append(targetEntity != null && targetEntity.isValid());
         for (Bot bot : army.bots()) {
             NPC npc = host.armies().npc(bot);
             boolean spawned = npc != null && npc.isSpawned() && npc.getEntity() != null;
@@ -2015,6 +2044,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
 
     private void phaseBehaviour() {
         Bukkit.getPluginManager().registerEvents(new LiveDamageRecorder(), this);
+        Bukkit.getPluginManager().registerEvents(new LeaderDeathRecorder(), this);
         resetControlFiles();
         awaitLivePlayer(bot -> runSteps(behaviourSteps(bot), 0, this::finishSuite));
     }
