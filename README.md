@@ -83,3 +83,9 @@ src/test/java/                         JUnit 5 unit tests
 functional-tests/                      test-only harness plugin (never shipped in TotemOfNull.jar)
 scripts/                               dependency fetch, smoke test, functional test, CI helpers
 ```
+
+## Live regression investigation (behaviour recovery)
+
+The four regressions reported on `6b8bc01` pass on `b6944ea` (CI `52349726737`: functional 222 PASS, 0 FAIL, 3 NOT_TESTED; unit 124/124). The cause of the main failures was not the army code. The functional world spawned natural slimes that killed the scenario leader, so the army lost its leader position. The harness now cancels natural hostile spawns on the functional server. Details, evidence and open items are in `IMPLEMENTATION_REPORT.md` under "Architectural regression investigation".
+
+Harness logs now record leader damage, teleports, respawns and hostile spawns, with ticks and causes. A timed-out wait is a recorded FAIL.

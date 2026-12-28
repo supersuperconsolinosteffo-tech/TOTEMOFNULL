@@ -157,3 +157,68 @@ Limitations: Sentinel is not providing any targeting for NULL units. The exact d
 | `0ab9ffb` | `52119648175` | 118/118 | total=187 PASS=184 FAIL=0 NOT_TESTED=3 | Same code as `a7664b9` plus docs; the GUARD checks passed. Treated as a flaky GUARD timing check (not reproduced in this run), and not hidden. |
 
 The GUARD flake is not diagnosed. It should be fixed, or proven deterministic, before the GUARD claims are relied on in the final milestone report.
+
+## Architectural regression investigation (milestone: behaviour recovery)
+
+Status: the four reported regressions pass on the same commit (`b6944ea`, CI `52349726737`). This does not complete the earlier milestone. The items still open are listed at the end of this section.
+
+### Starting point and commits
+
+- Starting failure: `6b8bc01`, CI `52146041203`. Four behaviour checks failed (REGROUP arrival 106.51 with PASSIVE=false; PASSIVE self-defense hits=0; PASSIVE return displacement 91.89; FOLLOW after combat FOLLOW=false).
+- Session commits after `8958d17`, in order: `889113d` (phase 5 bounded client-sight retry), `71d1c6d` (diagnostics), `f95c8cf` (phase 6 retry, same rule), `413fb53` (empty commit: repeat sample), `71fedab` (leader damage attribution), `c5b9346` (leader teleport, respawn and join/quit log), `895b702` (hostile spawn log), `0637289` (cancel natural hostile spawns on the functional server), `7968c84` (timeout-aware wait), `a2d9a40` (cap spawn diagnostics), `b6944ea` (compile fix for the wait; this is the final tree of the investigation).
+
+### Reproduction evidence (live server, CI)
+
+| Run | Commit | Functional result | What the trace showed |
+|---|---|---|---|
+| `52336335751` | `889113d` | 217 PASS, 2 FAIL | PASSIVE hold displacement 2.05; REGROUP arrival 7.35 with PASSIVE=false |
+| `52338144392` | `71d1c6d` | 215 PASS, 4 FAIL | FOLLOW keep-up 63.56; leader-hit-mob 0; assist during follow `armyEngaged=false`; GUARD reassigned 4.00 with units in COMBAT on a stale target |
+| `52342785729` | `c5b9346` | 220 PASS, 2 FAIL | Leader at 8.83 health after the leader attack, then `DEATH` and `RESPAWN` at tick 1144 with no teleport event; damage log shows `ENTITY_ATTACK by SLIME` every 10 ticks from tick 1034 |
+| `52344179015` | `895b702` | — | Hostile spawn log: dozens of `SLIME NATURAL` spawns across the scenario area, despite `spawn-monsters=false` |
+| `52347190134` | `0637289` | 222 PASS, 0 FAIL | All four previously failing checks pass after natural hostile spawns are cancelled |
+
+The leader's position jumps seen in the earlier runs (about 110 blocks) were not navigation moves. Each was a leader death followed by a respawn at world spawn. The `DEATH` and `RESPAWN` entries and the slime damage are in the `c5b9346` and `895b702` details.
+
+### Root causes
+
+1. **Natural hostile spawns in the functional world (environmental, proven).** `spawn-monsters=false` did not stop `SLIME NATURAL` spawns in the behaviour world. Slimes attacked the unarmoured scenario leader. The leader died and respawned at world spawn, so the army lost its leader position. The army then chased slimes away from the guard point. The GUARD and follow-after-combat failures in `895b702`, `c5b9346` and `71d1c6d` followed from this. The fix is in the harness, not in the army code: `FunctionalTestPlugin` cancels `NATURAL` `Enemy` spawns on the functional server at `LOWEST` priority. Harness zombies use a non-natural spawn reason, so combat fixtures are unchanged.
+2. **Phase 6 leader attack race (fixed in the harness).** The phase 6 leader attack could be sent before the client had received the zombie, which returned `no entity named zombie`. It now uses the same bounded retry as phase 5 (at most 5 attempts, 20 ticks apart), and only for that reply.
+3. **Unproven: the PASSIVE 2.05 and REGROUP 7.35 failures of `889113d`.** These were not captured with the leader and spawn trace. They pass in `f95c8cf`, `0637289` and `b6944ea`. Their cause is not proven, and the report does not claim it.
+
+### Architectural changes in this investigation
+
+- None to the army, navigation or combat code. The `Bot.mode` / `Bot.state` split, the single navigation owner (`UnitNavigator`), `CombatManager` and `EngagementRules` were not changed in this investigation.
+- Harness: leader damage, teleport, respawn, join/quit and hostile-spawn logs are recorded with ticks and causes, and are included in the failing check text.
+- Harness: a `waitThen` timeout is now a recorded FAIL (`harness.wait-condition-met.after-N-ticks`) instead of a silent continue. The body still runs, so the state is captured.
+- Harness: a phase 6 check `behaviour.combat.no-unit-damage-to-leader` (friendly fire on the leader) and the existing phase 5 check stay in force.
+- No expectation, threshold or timeout was changed.
+
+### The 200-tick retry (`UnitNavigator.REARM_TICKS`)
+
+Not audited in this investigation. It was not changed, and no deterministic test or measurement was added for it. The remaining audit is an open item below.
+
+### Final measurements
+
+- Unit: `124/124` (`161914242165` on `b6944ea`).
+- Functional on `b6944ea` (CI `52349726737`): total=225 PASS=222 FAIL=0 NOT_TESTED=3. The three NOT_TESTED checks are unchanged: `skin.black.applied`, `construction.physical.placement`, `void-link.other-leader-isolated`.
+- Behaviour, all PASS on `b6944ea`: `passive.units-hold-position` (0.74), `passive.self-defense-hits` (1 hit), `passive.returns-to-hold` (0.37), `regroup.arrival-restores-configured-mode` (4.32, PASSIVE=true), `resume.units-follow-again` (6.02), `resume.units-keep-up` (5.67), `combat.leader-hit-mob` (2), `combat.units-assist-during-follow` (3 hits), `combat.follow-resumes-after-combat` (4.61), and all GUARD checks (`guard.units-hold-guard-area` 3.90 inside radius 12, `guard.follow-cancels-guard`, `guard.reassigned-holds-area` 4.32).
+- Phase 8 on `b6944ea`: 33 checks, all PASS (three armies created, ownership isolated, cross-army promotion refused, Void Link removes only A and then only B, army C intact, clean cleanup). Not marked NOT_TESTED.
+- Restart, phase 7: army restored, GUARD mode and guard point restored (drift 0.00), `restart.guard-behaviour-restored` PASS (4.32).
+
+### Sentinel verification
+
+- `scripts/fetch-deps.sh` fetches the pinned Sentinel build 534 URL. Every CI run since then has fetched and loaded the jar, and the `sentinel.autonomy.*` checks pass (trait absent, no decisions, hit applied).
+- The jar's content hash was not verified against the upstream build, and the `ci.citizensnpcs.co` host is not reachable from the development sandbox. Verification here is CI runtime evidence only.
+- NULL NPCs do not receive `SentinelTrait`. No trait-based integration was reintroduced.
+
+### GUARD repeatability
+
+Samples on one tree are listed in the final section of this report. Earlier samples on different trees are not counted.
+
+### Open items (not done in this investigation)
+
+1. Audit `UnitNavigator.REARM_TICKS` (200 ticks): determine whether it is correct or masks a deeper problem, with deterministic tests.
+2. `stuckAction(null)`: the default in Citizens is teleporting on stuck (`TeleportStuckAction`), and the code disables it. This was read from the master branch only. The pinned Citizens 2.0.42 build b4200 could not be checked: the release tags are not reachable from the sandbox, and the CI artifacts are not downloadable. It remains unverified against b4200.
+3. The PASSIVE 2.05 and REGROUP 7.35 failures of `889113d` are not explained by a captured trace (see root cause 3).
+4. Ownership refactor between `ArmyManager`, `CombatManager` and `UnitNavigator` as described in the milestone brief: not done. The behaviour is green, but no responsibility boundary was changed.
+5. README and this report were updated only for this investigation; the earlier milestone is not marked complete.
