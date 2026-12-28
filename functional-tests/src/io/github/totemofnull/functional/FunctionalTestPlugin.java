@@ -2189,9 +2189,21 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         double leaderMoved = distance((Location) memo.get("lp"), leaderNow());
         double maxMoved = maxDisplacement(pp, now);
         check("behaviour.passive.leader-moved", leaderMoved >= 4.0, "leaderMoved=" + fmt(leaderMoved));
-        check("behaviour.passive.units-hold-position", maxMoved <= 0.75, "maxUnitDisplacement=" + fmt(maxMoved));
+        check("behaviour.passive.units-hold-position", maxMoved <= 0.75, "maxUnitDisplacement=" + fmt(maxMoved)
+                + " leaderMoved=" + fmt(leaderMoved) + " moves=" + perUnitMoves(army, pp, now) + describeUnits(army));
         check("behaviour.passive.configured-mode-kept", allUnits(army, BotState.PASSIVE)
                 && army.mode() == BotState.PASSIVE, "states PASSIVE=" + allUnits(army, BotState.PASSIVE));
+    }
+
+    /** Displacement of each unit between two snapshots, for failure diagnostics. */
+    private String perUnitMoves(Army army, Map<UUID, Location> before, Map<UUID, Location> now) {
+        StringBuilder sb = new StringBuilder("[");
+        for (Bot bot : army.bots()) {
+            Location a = before.get(bot.id());
+            Location b = now.get(bot.id());
+            sb.append(bot.username()).append('=').append(a == null || b == null ? "?" : fmt(distance(a, b))).append(' ');
+        }
+        return sb.append(']').toString();
     }
 
     private void checkRegroup() {
@@ -2205,7 +2217,8 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         check("behaviour.regroup.spacing", spacing >= 1.0, "minSpacing=" + fmt(spacing));
         traceGap("regroup-arrived");
         check("behaviour.regroup.arrival-restores-configured-mode", far <= KEEP_UP_LIMIT && allUnits(army, BotState.PASSIVE),
-                "maxDistanceToLeader=" + fmt(far) + " PASSIVE=" + allUnits(army, BotState.PASSIVE));
+                "maxDistanceToLeader=" + fmt(far) + " PASSIVE=" + allUnits(army, BotState.PASSIVE)
+                + " trace=" + gapTrace + describeUnits(army));
     }
 
     private void spawnPassiveLeaderTargetZombie() {
