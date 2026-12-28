@@ -903,8 +903,19 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     /** "playerUuid|HAND|cancelled" for every EntityResurrectEvent, in order. */
     private final List<String> resurrectLog = new ArrayList<>();
 
-    /** Counts deaths of the scenario leader, so a failed position check can be explained by a respawn. */
+    /** Every damage event to the scenario leader and every death, so a lost leader can be attributed to its cause. */
     private final class LeaderDeathRecorder implements Listener {
+        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = false)
+        public void onDamage(org.bukkit.event.entity.EntityDamageEvent event) {
+            if (!(event.getEntity() instanceof Player p) || !p.getName().equals(BOT_NAME)) {
+                return;
+            }
+            String by = event instanceof EntityDamageByEntityEvent be
+                    ? " by " + be.getDamager().getType() + "/" + be.getDamager().getName() : "";
+            leaderDamageLog.add("tick" + Bukkit.getCurrentTick() + " " + event.getCause() + " "
+                    + fmt(event.getFinalDamage()) + by + (event.isCancelled() ? " cancelled" : ""));
+        }
+
         @EventHandler
         public void onDeath(org.bukkit.event.entity.PlayerDeathEvent event) {
             if (event.getEntity().getName().equals(BOT_NAME)) {
@@ -915,6 +926,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     }
 
     private int leaderDeaths;
+    private final List<String> leaderDamageLog = new ArrayList<>();
 
     private final class LiveDamageRecorder implements Listener {
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = false)
@@ -2332,7 +2344,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         double minMoved = minDisplacement(pc, now);
         double far = maxDistanceFrom(leaderNow(), now.values());
         check("behaviour.resume.units-follow-again", allUnits(army, BotState.FOLLOW) && minMoved >= 2.0,
-                "minDisplacement=" + fmt(minMoved) + " FOLLOW=" + allUnits(army, BotState.FOLLOW));
+                "minDisplacement=" + fmt(minMoved) + " FOLLOW=" + allUnits(army, BotState.FOLLOW) + describeUnits(army));
         traceGap("after-follow-walk");
         check("behaviour.resume.units-keep-up", far <= KEEP_UP_LIMIT, "maxDistanceToLeader=" + fmt(far)
                 + " leader=" + describeLeader() + " leaderAtSample=" + memo.get("pcLeader") + " trace=" + gapTrace
@@ -2349,6 +2361,11 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         UUID zid = (UUID) memo.get("zid");
         // The leader's own swings must land first: without them the army has nothing to engage.
         check("behaviour.combat.leader-hit-mob", leaderHitsOn(zid) > 0, "leader hits on the mob=" + leaderHitsOn(zid));
+        Player leaderNowPlayer = livePlayer();
+        UUID leaderUuid = leaderNowPlayer == null ? null : leaderNowPlayer.getUniqueId();
+        long friendly = countDamage(r -> r.fromUnit() && !r.cancelled() && r.victim().equals(leaderUuid));
+        check("behaviour.combat.no-unit-damage-to-leader", friendly == 0, "unit hits on leader=" + friendly
+                + " leaderDamage=" + leaderDamageLog);
         long hits = unitHitsOn(zid);
         check("behaviour.combat.units-assist-during-follow", hits > 0, "unit hits on the mob=" + hits
                 + " armyEngaged=" + (liveArmy() != null && liveArmy().target() != null));
@@ -2377,7 +2394,8 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 && minMoved >= 2.0 && far <= KEEP_UP_LIMIT,
                 "FOLLOW=" + allUnits(army, BotState.FOLLOW) + " minDisplacement=" + fmt(minMoved)
                         + " maxDistanceToLeader=" + fmt(far) + " leader=" + describeLeader()
-                        + " leaderAtSample=" + memo.get("pdLeader") + describeUnits(army));
+                        + " leaderAtSample=" + memo.get("pdLeader") + " leaderDamage=" + leaderDamageLog
+                        + " trace=" + gapTrace + describeUnits(army));
     }
 
     private void spawnGuardInsideZombie() {
