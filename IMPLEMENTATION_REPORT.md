@@ -213,7 +213,19 @@ Not audited in this investigation. It was not changed, and no deterministic test
 
 ### GUARD repeatability
 
-Samples on one tree are listed in the final section of this report. Earlier samples on different trees are not counted.
+Five samples of the behaviour scenario (phases 6 and 7, which contain every GUARD check) on one tree. The tree is identical for all five: `557c322` and the four commits pushed on top of it (`64c99a2`, `aebdcc0`, `d0d100a`, `599c662`) differ only by empty commits (tree `57df9b4e`). Workflow re-runs and manual dispatch are not available for this workflow, so the repeats were made with empty commits.
+
+| Sample | Commit | CI run | Functional | Result |
+|---|---|---|---|---|
+| 1 | `557c322` | `52351340828` | 222 PASS, 0 FAIL, 3 NOT_TESTED | pass |
+| 2 | `64c99a2` | `52352731345` | 222 PASS, 0 FAIL, 3 NOT_TESTED | pass |
+| 3 | `aebdcc0` | `52352749383` | 222 PASS, 0 FAIL, 3 NOT_TESTED | pass |
+| 4 | `d0d100a` | `52352764676` | 222 PASS, 0 FAIL, 3 NOT_TESTED | pass |
+| 5 | `599c662` | `52352782107` | 221 PASS, 1 FAIL, 3 NOT_TESTED | fail: `behaviour.passive.units-hold-position` (maxUnitDisplacement=0.81, limit 0.75) |
+
+All GUARD checks passed in all five samples. Sample 5 failed one PASSIVE check, and the cause is not proven. The unit moved 0.81 blocks while it had no navigation owner, 40 ticks after `/null passive` was sent. Residual movement from the preceding FOLLOW path is one possibility, not verified. The 0.75 limit was not changed. The sample is recorded here and is not excluded.
+
+So the repeatability result is 4 of 5 passing, not 5 of 5. Unit tests were 124/124 in every sample.
 
 ### Open items (not done in this investigation)
 
@@ -221,4 +233,5 @@ Samples on one tree are listed in the final section of this report. Earlier samp
 2. `stuckAction(null)`: the default in Citizens is teleporting on stuck (`TeleportStuckAction`), and the code disables it. This was read from the master branch only. The pinned Citizens 2.0.42 build b4200 could not be checked: the release tags are not reachable from the sandbox, and the CI artifacts are not downloadable. It remains unverified against b4200.
 3. The PASSIVE 2.05 and REGROUP 7.35 failures of `889113d` are not explained by a captured trace (see root cause 3).
 4. Ownership refactor between `ArmyManager`, `CombatManager` and `UnitNavigator` as described in the milestone brief: not done. The behaviour is green, but no responsibility boundary was changed.
-5. README and this report were updated only for this investigation; the earlier milestone is not marked complete.
+5. PASSIVE hold intermittently at the 0.75 edge (sample 5: 0.81 with no navigation owner). Cause not proven. Needs a trace of the first ticks after `/null passive`.
+6. README and this report were updated only for this investigation; the earlier milestone is not marked complete.
