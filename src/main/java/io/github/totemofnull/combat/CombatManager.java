@@ -124,7 +124,7 @@ public final class CombatManager {
                 || living.getUniqueId().equals(leader.getUniqueId())) {
             return false;
         }
-        Verdict verdict = TargetValidator.validate(candidate(army, living, leader, false), settings.disengageRange);
+        Verdict verdict = TargetValidator.validate(selfCandidate(army, bot, living, leader), settings.disengageRange);
         if (verdict != Verdict.VALID) {
             return false;
         }
@@ -226,7 +226,7 @@ public final class CombatManager {
                 disengage(bot);
                 continue;
             }
-            Verdict verdict = TargetValidator.validate(candidate(army, target, leader, false), settings.disengageRange);
+            Verdict verdict = TargetValidator.validate(selfCandidate(army, bot, target, leader), settings.disengageRange);
             if (verdict != Verdict.VALID) {
                 disengage(bot);
                 continue;
@@ -305,6 +305,23 @@ public final class CombatManager {
      * Validation input for a target. A NULL unit of the same army, or of any army when inter-army hostility is off,
      * is treated as a protected NULL target. Units of other armies are valid targets when hostility is on.
      */
+    /**
+     * Candidate for self-defense. The range rule is measured from the defending unit, not from the leader: a PASSIVE
+     * unit that is attacked defends itself wherever it stands, while army engagement stays leashed to the leader.
+     * A unit without a usable position is never a valid self-defense candidate.
+     */
+    private Candidate selfCandidate(Army army, Bot bot, LivingEntity target, Player leader) {
+        Location at = armies.locationOf(bot);
+        boolean sameWorld = at != null && target.getWorld() == at.getWorld();
+        return new Candidate(
+                target.isValid() && !target.isDead(),
+                sameWorld,
+                target.getUniqueId().equals(leader.getUniqueId()),
+                isProtectedNullTarget(army, target),
+                false,
+                sameWorld ? target.getLocation().distance(at) : Double.MAX_VALUE);
+    }
+
     private Candidate candidate(Army army, LivingEntity target, Player leader, boolean self) {
         return new Candidate(
                 target.isValid() && !target.isDead(),

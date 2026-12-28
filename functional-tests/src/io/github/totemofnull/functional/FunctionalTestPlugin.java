@@ -1840,7 +1840,11 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 sb.append(" at=").append(fmt(at.getX())).append(',').append(fmt(at.getY())).append(',')
                         .append(fmt(at.getZ())).append(" nav=").append(npc.getNavigator().isNavigating());
             }
-            sb.append(" mode=").append(bot.mode()).append(" state=").append(bot.state()).append(']');
+            sb.append(" mode=").append(bot.mode()).append(" state=").append(bot.state());
+            if (bot.state() == BotState.COMBAT) {
+                sb.append(" combatTarget=").append(bot.combatTarget()).append(" defending=").append(bot.isDefending());
+            }
+            sb.append(' ').append(host.armies().navigator().describe(bot.id())).append(']');
         }
         return sb.toString();
     }
@@ -2036,7 +2040,9 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         s.add(verify(this::checkPassiveHold));
         s.add(verify(() -> memo.put("pr", unitLocations(liveArmy()))));
         s.add(say("regroup", "/null regroup"));
-        s.add(waitThen(() -> anyUnit(liveArmy(), BotState.REGROUP), 200, () -> { }));
+        // REGROUP must start: a silent timeout here would measure units that never regrouped.
+        s.add(waitThen(() -> anyUnit(liveArmy(), BotState.REGROUP), 200, () -> check(
+                "behaviour.regroup.entered", anyUnit(liveArmy(), BotState.REGROUP), describeUnits(liveArmy()))));
         s.add(waitThen(() -> allUnits(liveArmy(), BotState.PASSIVE), 600, this::checkRegroup));
         // The leader attacks a hostile mob while the army is PASSIVE: no unit may assist.
         s.add(verify(this::spawnPassiveLeaderTargetZombie));

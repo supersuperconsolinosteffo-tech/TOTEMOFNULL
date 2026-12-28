@@ -19,8 +19,13 @@ import java.util.logging.Logger;
  * when the unit's current activity belongs to another owner. A handover to a different owner cancels the previous
  * path first, so no NPC carries a stale destination into a new activity.
  *
+ * <p>Teleporting is disabled for every NPC this class drives. Citizens' default stuck action teleports an NPC onto its
+ * target whenever a navigation is cancelled as STUCK, and it cancels as STUCK when the target is farther than its
+ * pathfinding range. Disabling that action turns a stuck path into an ordinary failed path. Long walks are split into
+ * waypoints (see {@link PathSegments}) so that such a cancellation does not happen in normal movement.
+ *
  * <p>A stalled or ended path is retried a bounded number of times, then the unit holds until its goal moves by
- * {@link #REARM_DISTANCE}. Nothing in this class teleports a unit. Main thread only.
+ * {@link #REARM_DISTANCE}, or until {@link #REARM_TICKS} have passed. Main thread only.
  */
 public final class UnitNavigator {
 
@@ -31,7 +36,8 @@ public final class UnitNavigator {
     static final double REARM_DISTANCE = 3.0;
     /**
      * A unit whose path failed is also re-armed after this many ticks, even if its goal has not moved. Without this, a
-     * unit stranded by a failed path toward a stationary leader (FOLLOW, GUARD anchor) never tries again.
+     * unit stranded by a failed path toward a stationary leader (FOLLOW, GUARD anchor) never tries again. Each re-arm
+     * is one bounded attempt sequence, so it cannot restart navigation in a loop.
      */
     static final int REARM_TICKS = 200;
     /** A destination moves this far before a new path is issued, which limits path recalculation. */
@@ -43,6 +49,12 @@ public final class UnitNavigator {
     private static final class Assignment {
         final Owner owner;
         final PathProgress progress = new PathProgress();
+        /** The point the NPC is currently driven toward: an intermediate waypoint or the final goal. */
+        Location aim;
+        /** The final goal the current aim belongs to. */
+        Location aimGoal;
+        /** True when the aim is the final goal rather than a waypoint. */
+        boolean aimIsFinal;
         Location destination;
         UUID entity;
         Location lastLocation;
@@ -89,6 +101,7 @@ public final class UnitNavigator {
             a.failedAt = null;
             a.failedTicks = 0;
             a.progress.reset();
+            a.aim = null;
             goal = goalForAttempt.apply(0);
         }
         Entity self = npc.getEntity();
@@ -98,11 +111,35 @@ public final class UnitNavigator {
         if (!isLoaded(goal)) {
             cancel(npc);
             a.destination = null;
+            a.aim = null;
             return Outcome.WAITING;
         }
-        double distance = self.getLocation().distance(goal);
+        Location here = self.getLocation();
+        if (a.aim == null || a.aimGoal.distance(goal) > REPATH_DISTANCE
+                || (!a.aimIsFinal && here.distance(a.aim) <= PathSegments.WAYPOINT_ARRIVAL)) {
+            // A new segment: the goal changed, the previous waypoint was reached, or this is the first pass.
+            double[] next = PathSegments.aimFor(new double[]{here.getX(), here.getY(), here.getZ()},
+                    new double[]{goal.getX(), goal.getY(), goal.getZ()});
+            a.aimIsFinal = !PathSegments.needsWaypoint(here.distance(goal));
+            a.aim = new Location(goal.getWorld(), next[0], next[1], next[2]);
+            a.aimGoal = goal.clone();
+        }
+        if (!isLoaded(a.aim)) {
+            cancel(npc);
+            a.destination = null;
+            return Outcome.WAITING;
+        }
+        double distance = here.distance(a.aim);
         boolean navigating = npc.getNavigator().isNavigating();
-        PathProgress.Verdict verdict = a.progress.observe(distance, arrival, navigating, moved(a, self), elapsedTicks);
+        double aimArrival = a.aimIsFinal ? arrival : PathSegments.WAYPOINT_ARRIVAL;
+        PathProgress.Verdict verdict = a.progress.observe(distance, aimArrival, navigating, moved(a, self), elapsedTicks);
+        if (verdict == PathProgress.Verdict.ARRIVED && !a.aimIsFinal) {
+            // A waypoint is reached, not the goal: the next pass aims at the next segment.
+            cancel(npc);
+            a.destination = null;
+            a.aim = null;
+            return Outcome.MOVING;
+        }
         return apply(bot, npc, a, goal, verdict, navigating);
     }
 
@@ -124,8 +161,10 @@ public final class UnitNavigator {
             a.failed = false;
             a.failedAt = null;
             a.destination = null;
+            a.aim = null;
             a.progress.reset();
             a.progress.issued();
+            noTeleport(npc);
             npc.getNavigator().setTarget(target, false);
         }
         if (a.failed) {
@@ -152,12 +191,14 @@ public final class UnitNavigator {
                 return Outcome.FAILED;
             }
             case RETRY -> {
+                noTeleport(npc);
                 npc.getNavigator().setTarget(target, false);
                 a.progress.issued();
                 return Outcome.MOVING;
             }
             default -> {
                 if (!navigating) {
+                    noTeleport(npc);
                     npc.getNavigator().setTarget(target, false);
                 }
                 return Outcome.MOVING;
@@ -190,8 +231,23 @@ public final class UnitNavigator {
         return a != null && a.failed;
     }
 
+    /**
+     * Read-only description of a unit's navigation for diagnostics: owner, current aim, whether the aim is the final
+     * goal, retry state and the time since the last failure. Does not change any state.
+     */
+    public String describe(UUID botId) {
+        Assignment a = assignments.get(botId);
+        if (a == null) {
+            return "nav=none";
+        }
+        String aim = a.aim == null ? "-" : fmt(a.aim.getX()) + "," + fmt(a.aim.getY()) + "," + fmt(a.aim.getZ());
+        return "nav[owner=" + a.owner + " aim=" + aim + " final=" + a.aimIsFinal + " failed=" + a.failed
+                + " failures=" + a.progress.failures() + " failedTicks=" + a.failedTicks + "]";
+    }
+
     private Outcome apply(Bot bot, NPC npc, Assignment a, Location goal, PathProgress.Verdict verdict,
                           boolean navigating) {
+        Location aim = a.aim;
         switch (verdict) {
             case ARRIVED -> {
                 cancel(npc);
@@ -208,27 +264,36 @@ public final class UnitNavigator {
                 return Outcome.FAILED;
             }
             case RETRY -> {
-                issue(npc, a, goal, true);
+                issue(npc, a, aim, true);
                 return Outcome.MOVING;
             }
             default -> {
-                if (a.destination == null || a.destination.distance(goal) > REPATH_DISTANCE) {
-                    issue(npc, a, goal, false);
+                if (a.destination == null || a.destination.distance(aim) > REPATH_DISTANCE) {
+                    issue(npc, a, aim, false);
                 } else if (!navigating) {
-                    issue(npc, a, goal, false);
+                    issue(npc, a, aim, false);
                 }
                 return Outcome.MOVING;
             }
         }
     }
 
-    private void issue(NPC npc, Assignment a, Location goal, boolean fresh) {
-        npc.getNavigator().setTarget(goal);
-        a.destination = goal.clone();
+    private void issue(NPC npc, Assignment a, Location aim, boolean fresh) {
+        noTeleport(npc);
+        npc.getNavigator().setTarget(aim);
+        a.destination = aim.clone();
         a.entity = null;
         if (fresh) {
             a.progress.issued();
         }
+    }
+
+    /**
+     * Citizens' default stuck action teleports the NPC onto its target. A unit driven by this class never teleports:
+     * a stuck navigation ends, and the failed path is handled by {@link PathProgress} and the bounded retry above.
+     */
+    private static void noTeleport(NPC npc) {
+        npc.getNavigator().getDefaultParameters().stuckAction(null);
     }
 
     private Assignment assignmentFor(Bot bot, NPC npc, Owner who) {
@@ -267,5 +332,9 @@ public final class UnitNavigator {
     private static boolean isLoaded(Location location) {
         World world = location.getWorld();
         return world != null && world.isChunkLoaded(location.getBlockX() >> 4, location.getBlockZ() >> 4);
+    }
+
+    private static String fmt(double v) {
+        return String.format(java.util.Locale.ROOT, "%.1f", v);
     }
 }
