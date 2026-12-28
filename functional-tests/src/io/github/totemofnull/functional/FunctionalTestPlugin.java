@@ -774,16 +774,22 @@ public final class FunctionalTestPlugin extends JavaPlugin {
 
     /** Runs {@code then} on the main thread once {@code condition} holds, or after {@code maxTicks}. */
     private void waitTicks(BooleanSupplier condition, int maxTicks, Runnable then) {
+        waitTicksOutcome(condition, maxTicks, ignored -> then.run());
+    }
+
+    /** Polls {@code condition} every 2 ticks for at most {@code maxTicks}; {@code then} gets whether it became true. */
+    private void waitTicksOutcome(BooleanSupplier condition, int maxTicks, java.util.function.BooleanConsumer then) {
         new BukkitRunnable() {
             private int elapsed;
 
             @Override
             public void run() {
                 elapsed += 2;
-                if (condition.getAsBoolean() || elapsed >= maxTicks) {
+                boolean met = condition.getAsBoolean();
+                if (met || elapsed >= maxTicks) {
                     cancel();
                     try {
-                        then.run();
+                        then.accept(met);
                     } catch (RuntimeException ex) {
                         check("async.unexpected-exception", false, ex.toString());
                         finishSuite();
@@ -1851,8 +1857,16 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     }
 
     /** Waits until the condition holds or the limit passes, then runs the verification body. */
+    /**
+     * Waits for {@code condition}. A timeout is a recorded FAIL, not a silent continue: the body still runs so the
+     * state is captured in the report, and the failure stays in the result file.
+     */
     private Step waitThen(BooleanSupplier condition, int maxTicks, Runnable body) {
-        return next -> waitTicks(condition, maxTicks, () -> {
+        return next -> waitTicksOutcome(condition, maxTicks, met -> {
+            if (!met) {
+                check("harness.wait-condition-met.after-" + maxTicks + "-ticks", false,
+                        "condition not met within " + maxTicks + " ticks; continuing to capture state");
+            }
             body.run();
             next.run();
         });
