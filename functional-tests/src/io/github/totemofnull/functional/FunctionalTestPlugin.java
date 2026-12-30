@@ -51,6 +51,7 @@ import org.bukkit.event.entity.EntityResurrectEvent;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.HashSet;
 import java.util.Set;
 import org.bukkit.command.CommandSender;
 import org.bukkit.permissions.Permission;
@@ -151,6 +152,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         try {
             switch (phase) {
                 case 1 -> {
+                    recordRuntimeArtifacts();
                     phaseCreate();
                     phaseCommands();
                     Army armyB = phaseIsolationPhaseOne();
@@ -187,6 +189,37 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             getLogger().severe(ex.toString());
         }
         finishSuite();
+    }
+
+    /**
+     * Records the Citizens and Sentinel jars the server actually loaded: plugin version, file name and SHA-256 of the
+     * file. The values come from the running plugin's code source, so the check run shows which artifacts were tested.
+     */
+    private void recordRuntimeArtifacts() {
+        recordArtifact("Citizens", "2.0.42");
+        recordArtifact("Sentinel", "2.9.4");
+    }
+
+    private void recordArtifact(String pluginName, String pinnedVersionPrefix) {
+        String name = "runtime." + pluginName.toLowerCase(java.util.Locale.ROOT) + ".loaded-jar";
+        org.bukkit.plugin.Plugin plugin = Bukkit.getPluginManager().getPlugin(pluginName);
+        if (plugin == null) {
+            notTested(name, "plugin " + pluginName + " is not loaded");
+            return;
+        }
+        String version = plugin.getDescription().getVersion();
+        String file = "unknown";
+        String sha = "unknown";
+        try {
+            Path jar = Path.of(plugin.getClass().getProtectionDomain().getCodeSource().getLocation().toURI());
+            file = jar.getFileName().toString();
+            byte[] bytes = Files.readAllBytes(jar);
+            sha = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (java.net.URISyntaxException | IOException | java.security.NoSuchAlgorithmException ex) {
+            sha = "unreadable: " + ex;
+        }
+        check(name, version.contains(pinnedVersionPrefix) && !sha.startsWith("unreadable") && !"unknown".equals(sha),
+                "pinned=" + pinnedVersionPrefix + " version=" + version + " file=" + file + " sha256=" + sha);
     }
 
     /** Prints the completion line that the script checks, then stops the server. Runs once per phase. */
@@ -375,7 +408,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         check("void-link.army-removed", armies.armyOfLeader(LEADER).isEmpty(), "army removed from registry");
         check("void-link.repeat-is-noop", host.voidLink().trigger(army, "repeat") == 0,
                 "second activation of the same army removes nothing");
-        notTested("void-link.other-leader-isolated", "requires a second army; covered by ArmyRegistryTest only");
+        // The other-leader isolation check is live in phase 8 (three real leaders), see finalCleanup.
     }
 
     // ---------------------------------------------------------------- phase 3
@@ -1755,6 +1788,18 @@ public final class FunctionalTestPlugin extends JavaPlugin {
 
     /** Leader C is removed through the normal army deletion path, and every reference is checked. */
     private void finalCleanup(Army a, Army b, Army c) {
+        // Summary of the three-leader Void Link sequence: A and B were each removed by their own activation, C is intact.
+        boolean aGone = host.armies().army(a.id()).isEmpty();
+        boolean bGone = host.armies().army(b.id()).isEmpty();
+        boolean cIntact = host.armies().army(c.id()).isPresent() && c.bots().size() == 2
+                && c.bots().stream().allMatch(bt -> {
+                    NPC npc = host.armies().npc(bt);
+                    return npc != null && npc.isSpawned() && host.tickets().holds(bt.id());
+                });
+        check("void-link.other-leader-isolated", aGone && bGone && cIntact,
+                "removedA=" + aGone + " removedB=" + bGone + " intactC=" + cIntact + " " + armyEvidence("C", c));
+        notTested("void-link.restart-with-three-armies", "the three-army Void Link run does not restart the server; "
+                + "restart-restored multi-army isolation needs a phase that restarts with three armies");
         // Quit the clients first so no Player keeps a reference to the army being removed.
         try {
             for (String client : LEADERS) {
@@ -2179,9 +2224,17 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             memo.put("pp", unitLocations(liveArmy()));
             memo.put("lp", leaderNow().clone());
         }));
+        s.add(verify(this::startPassiveSampler));
         s.add(walk("south", 180, 2500));
         s.add(pause(120));
         s.add(verify(this::checkPassiveHold));
+        // The same hold with the leader standing still: any displacement here cannot come from the leader walking.
+        s.add(verify(() -> {
+            memo.put("pp2", unitLocations(liveArmy()));
+            memo.put("lp2", leaderNow().clone());
+        }));
+        s.add(pause(120));
+        s.add(verify(this::checkPassiveHoldLeaderStill));
         s.add(verify(() -> memo.put("pr", unitLocations(liveArmy()))));
         s.add(say("regroup", "/null regroup"));
         // REGROUP must start: a silent timeout here would measure units that never regrouped.
@@ -2263,6 +2316,14 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         s.add(say("guard-again", "/null guard"));
         s.add(pause(100));
         s.add(verify(this::checkGuardReassigned));
+
+        // H. Navigation safety on a real failed path: a sealed box cannot be reached, so the probe's path fails.
+        s.add(verify(this::navSafetyStart));
+        s.add(waitThen(() -> navGuarded != null && !navGuarded.getNavigator().isNavigating(), 400,
+                this::checkNavSafety));
+        s.add(verify(this::navSafetyRecover));
+        s.add(waitThen(this::navSafetyRecovered, 400, this::checkNavSafetyRecovery));
+        s.add(verify(this::navSafetyCleanup));
         return s;
     }
 
@@ -2298,7 +2359,55 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                         + " leader=" + describeLeader() + describeUnits(liveArmy()));
     }
 
+    /** Per-unit events while the PASSIVE walk window runs: a unit moving more than 0.3 blocks, with its context. */
+    private final List<String> passiveEvents = new ArrayList<>();
+    private org.bukkit.scheduler.BukkitTask passiveSampler;
+
+    /**
+     * Samples every 2 ticks during the PASSIVE window and records the first moment each unit leaves its hold spot by more
+     * than 0.3 blocks, with the leader distance, the unit's speed, its state and its navigation owner.
+     */
+    private void startPassiveSampler() {
+        passiveEvents.clear();
+        Map<UUID, Location> pp = castMap("pp");
+        Set<UUID> flagged = new HashSet<>();
+        passiveSampler = new BukkitRunnable() {
+            private int tick;
+
+            @Override
+            public void run() {
+                tick += 2;
+                Army army = liveArmy();
+                if (army == null) {
+                    return;
+                }
+                Location leaderAt = leaderNow();
+                int index = 0;
+                for (Bot bot : army.bots()) {
+                    index++;
+                    NPC npc = CitizensAPI.getNPCRegistry().getById(bot.npcId());
+                    if (npc == null || !npc.isSpawned() || pp.get(bot.id()) == null || flagged.contains(bot.id())) {
+                        continue;
+                    }
+                    Location at = npc.getEntity().getLocation();
+                    double disp = at.distance(pp.get(bot.id()));
+                    if (disp > 0.3) {
+                        flagged.add(bot.id());
+                        passiveEvents.add("t=" + tick + " unit" + index + " disp=" + fmt(disp)
+                                + " leaderDist=" + (leaderAt == null ? "?" : fmt(at.distance(leaderAt)))
+                                + " speed=" + fmt(npc.getEntity().getVelocity().length())
+                                + " state=" + bot.state() + " " + host.armies().navigator().describe(bot.id()));
+                    }
+                }
+            }
+        }.runTaskTimer(this, 2L, 2L);
+    }
+
     private void checkPassiveHold() {
+        if (passiveSampler != null) {
+            passiveSampler.cancel();
+            passiveSampler = null;
+        }
         Army army = liveArmy();
         Map<UUID, Location> pp = castMap("pp");
         Map<UUID, Location> now = unitLocations(army);
@@ -2307,7 +2416,8 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         check("behaviour.passive.leader-moved", leaderMoved >= 4.0, "leaderMoved=" + fmt(leaderMoved));
         check("behaviour.passive.units-hold-position", maxMoved <= 0.75, "maxUnitDisplacement=" + fmt(maxMoved)
                 + " leaderMoved=" + fmt(leaderMoved) + " moves=" + perUnitMoves(army, pp, now)
-                + " leaderLifecycle=" + leaderLifecycle + " hostileSpawns=" + hostileSpawnCount + " first=" + hostileSpawns + describeUnits(army));
+                + " leaderLifecycle=" + leaderLifecycle + " hostileSpawns=" + hostileSpawnCount + " first=" + hostileSpawns
+                + " events=" + passiveEvents + describeUnits(army));
         check("behaviour.passive.configured-mode-kept", allUnits(army, BotState.PASSIVE)
                 && army.mode() == BotState.PASSIVE, "states PASSIVE=" + allUnits(army, BotState.PASSIVE));
     }
@@ -2351,6 +2461,18 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     private void checkLeaderAttackedWhilePassive() {
         check("behaviour.passive.leader-attacks-hostile", leaderHitsOn((UUID) memo.get("zid")) > 0,
                 "leader hits on the mob=" + leaderHitsOn((UUID) memo.get("zid")));
+    }
+
+    /** The PASSIVE hold window with the leader standing still. Same bound as the walking window; no bound is changed. */
+    private void checkPassiveHoldLeaderStill() {
+        Army army = liveArmy();
+        Map<UUID, Location> pp = castMap("pp2");
+        Map<UUID, Location> now = unitLocations(army);
+        double leaderMoved = distance((Location) memo.get("lp2"), leaderNow());
+        double maxMoved = maxDisplacement(pp, now);
+        check("behaviour.passive.hold-with-leader-still", maxMoved <= 0.75, "maxUnitDisplacement=" + fmt(maxMoved)
+                + " leaderMovedDuringWindow=" + fmt(leaderMoved) + " moves=" + perUnitMoves(army, pp, now)
+                + describeUnits(army));
     }
 
     private void checkPassiveNoAssist() {
@@ -2535,6 +2657,122 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         check("behaviour.guard.follow-cancels-guard", allUnits(army, BotState.FOLLOW) && far <= KEEP_UP_LIMIT,
                 "FOLLOW=" + allUnits(army, BotState.FOLLOW) + " maxDistanceToLeader=" + fmt(far)
                         + " leader=" + describeLeader() + " leaderLifecycle=" + leaderLifecycle + " hostileSpawns=" + hostileSpawnCount + " first=" + hostileSpawns + describeUnits(army));
+    }
+
+    // ------------------------------------------------------------------ navigation safety (Citizens stuck action)
+
+    /** Centre of the sealed box (block centre, away from the army). */
+    private static final double NAV_BOX_X = 60.5;
+    private static final double NAV_BOX_Z = 30.5;
+    /** Corners of the sealed box (block coordinates): interior x 59..61, z 29..31, walls at x 58/62 and z 28/32. */
+    private static final int NAV_MIN_X = 58;
+    private static final int NAV_MAX_X = 62;
+    private static final int NAV_MIN_Z = 28;
+    private static final int NAV_MAX_Z = 32;
+    private NPC navGuarded;
+    private NPC navControl;
+    private Location navStart;
+    private Location navControlStart;
+    private Location navDest;
+    private Location navOpen;
+    private int navFloorY;
+
+    /**
+     * Builds a sealed stone box in open ground away from the army, spawns two villager probes west of it, and sends
+     * both toward the box centre. The probe {@code ftnavguard} gets the same stuck-action setting that UnitNavigator
+     * applies to army units. {@code ftnavcontrol} keeps the Citizens default. The box cannot be reached, so the path
+     * fails. Physical positions are checked afterwards, not navigation state alone.
+     */
+    private void navSafetyStart() {
+        org.bukkit.World world = leaderNow().getWorld();
+        int x0 = (int) Math.floor(NAV_BOX_X);
+        int z0 = (int) Math.floor(NAV_BOX_Z);
+        navFloorY = world.getHighestBlockYAt(x0, z0);
+        for (int x = NAV_MIN_X; x <= NAV_MAX_X; x++) {
+            for (int z = NAV_MIN_Z; z <= NAV_MAX_Z; z++) {
+                for (int y = navFloorY + 1; y <= navFloorY + 4; y++) {
+                    boolean wall = x == NAV_MIN_X || x == NAV_MAX_X || z == NAV_MIN_Z || z == NAV_MAX_Z;
+                    boolean roof = y == navFloorY + 4;
+                    if (wall || roof) {
+                        world.getBlockAt(x, y, z).setType(Material.STONE, false);
+                    }
+                }
+            }
+        }
+        navDest = new Location(world, NAV_BOX_X, navFloorY + 1, NAV_BOX_Z);
+        navStart = new Location(world, NAV_BOX_X - 10, navFloorY + 1, NAV_BOX_Z);
+        navControlStart = new Location(world, NAV_BOX_X - 10, navFloorY + 1, NAV_BOX_Z - 6);
+        navOpen = new Location(world, NAV_BOX_X - 10, navFloorY + 1, NAV_BOX_Z + 6);
+        navGuarded = CitizensAPI.getNPCRegistry().createNPC(org.bukkit.entity.EntityType.VILLAGER, "ftnavguard");
+        navControl = CitizensAPI.getNPCRegistry().createNPC(org.bukkit.entity.EntityType.VILLAGER, "ftnavcontrol");
+        if (!navGuarded.spawn(navStart) || !navControl.spawn(navControlStart)) {
+            check("navigation.probes-spawned", false, "a navigation probe could not spawn");
+            return;
+        }
+        navGuarded.getNavigator().getDefaultParameters().stuckAction(null);
+        navGuarded.getNavigator().setTarget(navDest);
+        navControl.getNavigator().setTarget(navDest);
+        memo.put("navStartAt", navGuarded.getEntity().getLocation().clone());
+    }
+
+    private static boolean insideNavBox(Location l, int floorY) {
+        int x = l.getBlockX();
+        int z = l.getBlockZ();
+        int y = l.getBlockY();
+        return x >= NAV_MIN_X && x <= NAV_MAX_X && z >= NAV_MIN_Z && z <= NAV_MAX_Z && y >= floorY + 1 && y <= floorY + 3;
+    }
+
+    private void checkNavSafety() {
+        Location start = navStart;
+        Location at = navGuarded.getEntity().getLocation();
+        Location controlAt = navControl.getEntity().getLocation();
+        boolean inside = insideNavBox(at, navFloorY);
+        double toDest = at.distance(navDest);
+        double fromStart = at.distance(start);
+        boolean ended = !navGuarded.getNavigator().isNavigating();
+        String evidence = "start=" + loc(start) + " end=" + loc(at) + " toDest=" + fmt(toDest)
+                + " navigating=" + !ended + " controlEnd=" + loc(controlAt)
+                + " controlInside=" + insideNavBox(controlAt, navFloorY)
+                + " controlToDest=" + fmt(controlAt.distance(navDest));
+        check("navigation.guarded.no-teleport-to-destination", !inside && toDest > 2.5, evidence);
+        check("navigation.guarded.no-teleport-unrelated", fromStart <= 12.0, "fromStart=" + fmt(fromStart) + " " + evidence);
+        check("navigation.guarded.failed-path-ends", ended, evidence);
+    }
+
+    private void navSafetyRecover() {
+        navGuarded.getNavigator().setTarget(navOpen);
+    }
+
+    private boolean navSafetyRecovered() {
+        return navGuarded.getEntity().getLocation().distance(navOpen) <= 2.5;
+    }
+
+    private void checkNavSafetyRecovery() {
+        Location at = navGuarded.getEntity().getLocation();
+        check("navigation.guarded.recovers-after-failure", at.distance(navOpen) <= 2.5,
+                "end=" + loc(at) + " target=" + loc(navOpen) + " distance=" + fmt(at.distance(navOpen)));
+    }
+
+    private void navSafetyCleanup() {
+        for (NPC npc : java.util.Arrays.asList(navGuarded, navControl)) {
+            if (npc != null) {
+                npc.destroy();
+            }
+        }
+        navGuarded = null;
+        navControl = null;
+        org.bukkit.World world = leaderNow().getWorld();
+        for (int x = NAV_MIN_X; x <= NAV_MAX_X; x++) {
+            for (int z = NAV_MIN_Z; z <= NAV_MAX_Z; z++) {
+                for (int y = navFloorY + 1; y <= navFloorY + 4; y++) {
+                    world.getBlockAt(x, y, z).setType(Material.AIR, false);
+                }
+            }
+        }
+    }
+
+    private static String loc(Location l) {
+        return fmt(l.getX()) + "," + fmt(l.getY()) + "," + fmt(l.getZ());
     }
 
     private void checkGuardReassigned() {

@@ -32,14 +32,13 @@ public final class UnitNavigator {
     /** Result of one controller pass for a unit. */
     public enum Outcome { MOVING, ARRIVED, WAITING, FAILED, REFUSED }
 
-    /** A goal moves this far before a unit with a failed path is given another attempt. */
-    static final double REARM_DISTANCE = 3.0;
+    /** A goal moves this far before a unit with a failed path is given another attempt. See {@link FailedPathState}. */
+    static final double REARM_DISTANCE = FailedPathState.REARM_DISTANCE;
     /**
-     * A unit whose path failed is also re-armed after this many ticks, even if its goal has not moved. Without this, a
-     * unit stranded by a failed path toward a stationary leader (FOLLOW, GUARD anchor) never tries again. Each re-arm
-     * is one bounded attempt sequence, so it cannot restart navigation in a loop.
+     * A unit whose path failed is also re-armed after this many ticks, even if its goal has not moved. See
+     * {@link FailedPathState} for the full retry policy.
      */
-    static final int REARM_TICKS = 200;
+    static final int REARM_TICKS = FailedPathState.REARM_TICKS;
     /** A destination moves this far before a new path is issued, which limits path recalculation. */
     static final double REPATH_DISTANCE = 2.0;
 
@@ -58,9 +57,7 @@ public final class UnitNavigator {
         Location destination;
         UUID entity;
         Location lastLocation;
-        boolean failed;
-        Location failedAt;
-        int failedTicks;
+        final FailedPathState failedPath = new FailedPathState();
 
         Assignment(Owner owner) {
             this.owner = owner;
@@ -91,15 +88,11 @@ public final class UnitNavigator {
         if (goal == null || goal.getWorld() == null) {
             return Outcome.WAITING;
         }
-        if (a.failed) {
-            a.failedTicks += elapsedTicks;
-            boolean goalMoved = a.failedAt.distance(goal) > REARM_DISTANCE;
-            if (!goalMoved && a.failedTicks < REARM_TICKS) {
+        if (a.failedPath.failed()) {
+            if (a.failedPath.tick(coordinates(goal), elapsedTicks) == FailedPathState.Verdict.HOLD) {
                 return Outcome.FAILED;
             }
-            a.failed = false;
-            a.failedAt = null;
-            a.failedTicks = 0;
+            // Re-armed: a fresh attempt sequence starts on the unit's own first ring slot.
             a.progress.reset();
             a.aim = null;
             goal = goalForAttempt.apply(0);
@@ -158,8 +151,7 @@ public final class UnitNavigator {
         if (a.entity == null || !a.entity.equals(target.getUniqueId())) {
             cancel(npc);
             a.entity = target.getUniqueId();
-            a.failed = false;
-            a.failedAt = null;
+            a.failedPath.clear();
             a.destination = null;
             a.aim = null;
             a.progress.reset();
@@ -167,7 +159,7 @@ public final class UnitNavigator {
             noTeleport(npc);
             npc.getNavigator().setTarget(target, false);
         }
-        if (a.failed) {
+        if (a.failedPath.failed()) {
             return Outcome.FAILED;
         }
         Entity self = npc.getEntity();
@@ -184,9 +176,7 @@ public final class UnitNavigator {
             }
             case FAILED -> {
                 cancel(npc);
-                a.failed = true;
-                a.failedTicks = 0;
-                a.failedAt = target.getLocation();
+                a.failedPath.fail(coordinates(target.getLocation()));
                 log.log(Level.FINE, "Unit {0} could not reach its target and disengages", bot.username());
                 return Outcome.FAILED;
             }
@@ -228,7 +218,7 @@ public final class UnitNavigator {
     /** True when the unit's last path failed and its goal has not moved far enough to try again. */
     public boolean hasFailed(UUID botId) {
         Assignment a = assignments.get(botId);
-        return a != null && a.failed;
+        return a != null && a.failedPath.failed();
     }
 
     /**
@@ -241,8 +231,8 @@ public final class UnitNavigator {
             return "nav=none";
         }
         String aim = a.aim == null ? "-" : fmt(a.aim.getX()) + "," + fmt(a.aim.getY()) + "," + fmt(a.aim.getZ());
-        return "nav[owner=" + a.owner + " aim=" + aim + " final=" + a.aimIsFinal + " failed=" + a.failed
-                + " failures=" + a.progress.failures() + " failedTicks=" + a.failedTicks + "]";
+        return "nav[owner=" + a.owner + " aim=" + aim + " final=" + a.aimIsFinal + " failed=" + a.failedPath.failed()
+                + " failures=" + a.progress.failures() + " failedTicks=" + a.failedPath.failedTicks() + "]";
     }
 
     private Outcome apply(Bot bot, NPC npc, Assignment a, Location goal, PathProgress.Verdict verdict,
@@ -257,9 +247,7 @@ public final class UnitNavigator {
             case FAILED -> {
                 cancel(npc);
                 a.destination = null;
-                a.failed = true;
-                a.failedTicks = 0;
-                a.failedAt = goal;
+                a.failedPath.fail(coordinates(goal));
                 log.log(Level.FINE, "Unit {0} has no path to its goal and holds position", bot.username());
                 return Outcome.FAILED;
             }
@@ -317,6 +305,10 @@ public final class UnitNavigator {
         }
         a.lastLocation = here.clone();
         return moved;
+    }
+
+    private static double[] coordinates(Location l) {
+        return new double[]{l.getX(), l.getY(), l.getZ()};
     }
 
     private static void cancel(NPC npc) {
