@@ -72,7 +72,7 @@ Status: `IMPLEMENTED_AND_LIVE_VERIFIED`. Location: `scripts/ci/test-player/`, `s
 | Army isolation (phase-level) | IMPLEMENTED_AND_LIVE_VERIFIED | `FriendlyFireProtection`, `CombatManager.candidate` | `ArmyIsolationTest` (5) | see isolation rows above | — |
 | Skin configuration and failure path | IMPLEMENTED_AND_LIVE_VERIFIED | `NullSkinManager` | — | `skin.failure.handled` | — |
 | Skin applied and visible to a client | NOT_IMPLEMENTED (verification not possible yet) | `NullSkinManager` (no signed texture configured) | — | `skin.black.applied` NOT_TESTED | No signed texture in the repo or on the test server. Client-side appearance is not checked by the client (Mineflayer does not render). |
-| Schematic parsing and physical construction | BLOCKED | `construction/*` (queue, safety logic) | `BuildTaskQueueTest` (6), `SchematicSafetyAndQueueTest` (6) | `construction.physical.placement` NOT_TESTED | No runnable Java 21 WorldEdit or FAWE build for Paper 1.21.11 found (see Blockers). Not re-investigated in this phase. |
+| Schematic parsing and physical construction | IMPLEMENTED_AND_LIVE_VERIFIED for `ft-wall` and `ft-stair` (phase 11) | `construction/*`: own Sponge v2/v3 reader, plan, queue, `BuildManager`, `BlockPlacementController` | 183 unit tests in total, including the construction suites (CI `52988388326`) | phase 11, CI `52988388326` on `369ac03`: `construction.wall.world-matches-plan` and `construction.stair.world-matches-plan` PASS (`incomplete=0 mismatches=0`), placement within reach, orientation, cooperation, cancel, pause and resume, rejection checks. `construction.physical.placement` (phase 1, WorldEdit) stays NOT_TESTED. | Three phase 11 checks NOT_TESTED: combat pause, restart restore, removal reassignment. Only the test fixtures are verified, not general schematics. Restart restore is not live-verified. See the section "Physical schematic construction". |
 | Void Link isolation for a second leader | NOT_TESTED | `ArmyRegistryTest` only | 1 test | `void-link.other-leader-isolated` NOT_TESTED: the harness has one Void Link army in phase 2. | Needs a second army in phase 2. |
 | CI pipeline and reporting | IMPLEMENTED_AND_LIVE_VERIFIED | `.github/workflows/build.yml`, `scripts/ci/publish_check.py` | — | Unit and functional check runs published with full text; functional totals checked against per-phase `checks=` counts. | Job logs and artifact blobs are not downloadable from the build sandbox; check runs are the reporting channel. |
 | FOLLOW: real Citizens navigation, spacing, re-path, chunk crossing | IMPLEMENTED_AND_LIVE_VERIFIED | `core/UnitNavigator.drive`, `core/PathProgress`, `ArmyManager.tickMovement`/`moveBot` | `PathProgressTest` (7), `MovementPolicyTest` (3) | `behaviour.follow.*` (leader moved 12.95 blocks, units moved 11.72 minimum, spacing 2.25, continues after the chunk crossing at x=96, repath after the second walk), `behaviour.resume.*` | Leader disconnect and reconnect during FOLLOW not tested. Only the flat test world. |
@@ -91,14 +91,14 @@ Status: `IMPLEMENTED_AND_LIVE_VERIFIED`. Location: `scripts/ci/test-player/`, `s
 
 ## NOT_TESTED checks in the latest run (`52102021894`)
 
-- `construction.physical.placement`: needs a runnable WorldEdit or FAWE for Paper 1.21.11 on Java 21. Not installed.
+- `construction.physical.placement`: the phase 1 check is for a WorldEdit runtime, which is not installed. Physical construction is live-verified by phase 11 (`construction.wall.world-matches-plan`, `construction.stair.world-matches-plan`). The phase 1 check is kept as NOT_TESTED and is not renamed.
 - `sentinel.integration` is no longer NOT_TESTED: it is replaced by the `sentinel.autonomy.*` checks, which pass on Sentinel 2.9.4.
 - `skin.black.applied`: needs `skins.texture` and `skins.signature` set to a valid signed texture. None is configured or available offline.
 - `void-link.other-leader-isolated`: needs a second army in phase 2.
 
 ## Blockers
 
-1. **WorldEdit / FAWE runtime.** No runnable Java 21 build for Paper 1.21.11 was found on EngineHub or Modrinth (WorldEdit 7.4.x is class version 69; `-dist` jars are not published for 7.3.19 or 7.4.6). Construction stays `BLOCKED`. This was not re-investigated in the latest phase.
+1. **WorldEdit / FAWE runtime.** Not required any more. Construction uses its own reader and NPC tasks, and WorldEdit was removed from `pom.xml` and `plugin.yml`. The phase 1 check `construction.physical.placement` stays NOT_TESTED because no WorldEdit runtime is installed on the test server.
 2. **Signed skin texture.** No signed texture is configured. Applying a skin and checking client-side appearance is not possible without one.
 
 ## Army behaviour architecture (Priority 1)
@@ -479,3 +479,62 @@ Three leaders with independent armies were used in both phases. Phase 9: A's Voi
 - The harness creates some Totems with `giveTotem` and then copies or edits them. It tampers the army and owner tags with the same keys the plugin reads. These are fixtures, not the plugin's own creation path.
 - The three-army restart remains NOT_TESTED.
 
+## Physical schematic construction
+
+Milestone: "TotemOfNull — Physical Schematic Construction System". Every claim here comes from a CI run; unit results are kept separate from live results.
+
+### Commits and CI runs
+
+Starting point: `7c4bcc1` (main), with the earlier milestone at `24e8360` (CI `52964999600`: unit 153/153, functional 312 total, 307 PASS, 0 FAIL, 5 NOT_TESTED).
+
+| Commit | Change | CI run | Unit | Functional total / PASS / FAIL / NOT_TESTED |
+|---|---|---|---|---|
+| `9a227bf` | Own Sponge reader, dependency-gated engine, WorldEdit removed | `52968691543` | success | n/a (no phase 11 yet) |
+| `691b823` | Test schematics, harness phase 11 | `52969684518` | 183/183 | 368 / 341 / 19 / 8 |
+| `eafa19c` | Idle watchdog, reach 4.5, navigator fall-through, first snapshot | `52972799336` | 183/183 | 368 / 341 / 19 / 8 |
+| `3a18cb8` | Guard each builder step; expose `lastFault` | `52975646351` | 183/183 | 368 / 348 / 12 / 8 |
+| `934f432` | Fix null standing-site reservation | `52977739699` | 183/183 | 368 / 346 / 14 / 8 |
+| `3386162` | Failure reasons (compile error in the first attempt) | `52979961201` | not run (compile error) | not run |
+| `3329143` | Failure reasons on the correct branches | `52980108417` | 183/183 | 368 / 346 / 14 / 8 |
+| `b26dbf8` | Place from placement reach; explicit navigator outcomes | `52982242029` | 183/183 | 368 / 353 / 7 / 8 |
+| `6fead2b` | Last step per builder | `52984348811` | 183/183 | 368 / 353 / 7 / 8 |
+| `9665c35` | Watchdog limit from the recovery ladder | `52986327708` | 183/183 | 368 / 353 / 7 / 8 |
+| `369ac03` | Exclude failed standing sites | `52988388326` | 183/183 | **368 / 360 / 0 / 8** |
+
+Run `52988388326` on `369ac03`: https://github.com/supersuperconsolinosteffo-tech/TOTEMOFNULL/actions/runs/52988388326 (conclusion success; Build and unit tests, Unit tests, Live server test, and Functional tests all passed).
+
+### Root causes found and fixed
+
+1. **Null reservation (`934f432`).** `BuildSession.setSite(bot, null)` stored a null entry. `siteTakenByOther` then threw a `NullPointerException` for every builder in the session. The exception aborted the builder step on each tick. The guard in `3a18cb8` made it visible as `lastFault`, and the fault was reproduced in run `52975646351`. Fixed in `934f432`.
+2. **Placement reach and silent navigation (`b26dbf8`).** A builder one block short of its standing spot kept navigating, and the navigator reported MOVING without arriving, so placement never ran. A builder already in placement reach within `NEAR_ARRIVAL` (1.5) now stops and places. Navigator outcomes are handled explicitly: REFUSED fails the task, WAITING counts as a failed approach, and MOVING is bounded by the progress and watchdog rules.
+3. **Watchdog shorter than the recovery ladder (`9665c35`).** The watchdog limit was 150 checks. Stuck recovery runs every 61 checks, and four attempts need about 244 checks. The watchdog therefore always fired first. The limit is now `(MAX_REPATHS + 1) * (STUCK_TICKS_BEFORE_RECOVERY + 1) + 20`. Live evidence: run `52984348811` showed `last step moving`; run `52986327708` showed `repath limit reached` with the bot still at the same site.
+4. **Same failing site retried (`369ac03`).** Each recovery picked the same standing site. Failed sites are now rejected for the current task. Run `52986327708` showed the same site (`403,-60,1`) repeated. Run `369ac03` completed the wall.
+
+### Live evidence (phase 11, CI `52988388326`, commit `369ac03`)
+
+- Harness phase 11: 56 checks, 53 PASS, 0 FAIL, 3 NOT_TESTED.
+- `ft-wall` (24 planned blocks, 12 air skipped): `construction.wall.world-matches-plan` PASS (`tasks=24 incomplete=0 mismatches=0`); `construction.finish.wall` PASS (`placed=24 failed=0`); `construction.wall.placed-by-npc-tasks` PASS (`placements=24 placed=24 completed=24 verifiedExisting=0`); `construction.wall.placed-within-reach` PASS (`maxDistance=4.46 limit=4.5`); `construction.wall.no-duplicate-assignment` PASS (`placements=24 distinctTasks=24`); `construction.wall.cooperation` PASS (`builders=2 counts=[4, 20]`); `construction.wall.orientation-preserved` PASS.
+- `ft-stair` (3 blocks): `construction.stair.world-matches-plan` PASS (`incomplete=0 mismatches=0`); `construction.stair.placed-within-reach` PASS (`maxDistance=4.39`); `construction.stair.orientation-preserved` PASS (`oak_stairs[facing=north,half=bottom,...]` as planned).
+- `ft-tower` (54 blocks): `construction.tower.progress-before-cancel` PASS (`placed=3`); `construction.cancel.partial` PASS (`placed=3 of 54`); `construction.cancel.unfinished-cells-stay-air` PASS; `construction.cancel.no-placement-after-cancel` PASS.
+- Commands and isolation: duplicate build refused (`already has an active build`); pause and resume (`construction.pause.*`, `construction.resume.*`); `No active build.` for army A after army B's build finished; `construction.isolation.army-a-cannot-cancel-b` PASS; rejections for `ft-bad-version`, `ft-missing`, path traversal, and `ft-bad-block` PASS.
+- Persistence and cleanup: `construction.cleanup.no-sessions`, `construction.cleanup.tickets-released`, `construction.reject.no-session-left` PASS.
+
+### NOT_TESTED in phase 11 (with prerequisites)
+
+- `construction.combat.pause-and-resume`: needs a scripted zombie attack on a builder during a running build. The harness does not yet script the attack, and it must check that BUILD is interrupted and resumes after combat.
+- `construction.restart.restore`: needs a second server run on the same data directory with an unfinished build. The restart phase must re-check every completed block against the world and must not re-place it.
+- `construction.reassign.unavailable-npc`: needs one builder removed through the regular path while the other keeps building, and a check that the removed builder's claim returns to the queue.
+
+### Unit evidence (separate from live)
+
+- Unit tests: total=183, PASS=183, FAIL=0, SKIPPED=0 (CI `52988388326`). The baseline of 153 is from the previous milestone. The 30 added tests are construction suites: `SchematicParserTest` (17), `BlockStateRotationTest` (8), `BuildDependencyTest` (5).
+
+### Limitations
+
+- Only the two fixtures `ft-wall` and `ft-stair` are verified live. `ft-tower` is verified only up to the cancel point. General schematics are not verified live.
+- Restart restore, combat pause and resume during construction, and reassignment after NPC removal are not live-verified (see NOT_TESTED above). Persisted completion is re-checked against the world by the restore code path, but this path is not exercised live yet.
+- The placement material is virtual. NPCs do not consume inventory.
+- Block entities are rejected. Rotation is supported in 90-degree steps. The stored offset is recorded but not applied; the leader chooses the origin.
+- The phase 1 check `construction.physical.placement` (WorldEdit) stays NOT_TESTED. It is not renamed or removed.
+- The diagnostics artifact (`functional-diagnostics`) could not be downloaded (EOF). All evidence above comes from check-run text.
+- Builder stalls are bounded by the watchdog and the repath limit. Each failed attempt records its reason in the server log and in the phase 11 snapshot (`lastFailure`, `lastFault`, `step`).

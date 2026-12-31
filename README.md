@@ -2,7 +2,7 @@
 
 A Paper plugin for Minecraft 1.21.11 that adds a Totem of Null, a Void Link mechanic, and a NULL NPC army built on Citizens.
 
-**Status: partially implemented.** Live-verified in CI: real-client play, leader melee assist and defense, army isolation, chunk tickets, rank equipment, commands and permissions, the real Totem resurrection path, and Void Link cleanup. Not yet done: FOLLOW/GUARD/PASSIVE/REGROUP behaviour checks, Sentinel integration, physical construction (blocked on WorldEdit/FAWE), skin visibility, and multi-army stress tests. The authoritative per-area status, with the evidence for each claim, is in [IMPLEMENTATION_REPORT.md](IMPLEMENTATION_REPORT.md). Status labels used everywhere: `IMPLEMENTED AND VERIFIED`, `IMPLEMENTED BUT NOT LIVE-VERIFIED`, `PARTIALLY IMPLEMENTED`, `BLOCKED`, `NOT IMPLEMENTED`.
+**Status: partially implemented.** Live-verified in CI: real-client play, leader melee assist and defense, army isolation, chunk tickets, rank equipment, commands and permissions, the real Totem resurrection path, and Void Link cleanup. Physical schematic construction is live-verified in CI for two fixtures (phase 11): NPCs place every block of `ft-wall` and `ft-stair` and the world matches the plan. Not yet done: construction restart restore, combat pause during construction, reassignment after NPC removal, skin visibility, and multi-army stress tests. The authoritative per-area status, with the evidence for each claim, is in [IMPLEMENTATION_REPORT.md](IMPLEMENTATION_REPORT.md). Status labels used everywhere: `IMPLEMENTED AND VERIFIED`, `IMPLEMENTED BUT NOT LIVE-VERIFIED`, `PARTIALLY IMPLEMENTED`, `BLOCKED`, `NOT IMPLEMENTED`.
 
 ## Requirements
 
@@ -11,7 +11,7 @@ A Paper plugin for Minecraft 1.21.11 that adds a Totem of Null, a Void Link mech
 - Paper 1.21.11, build 133
 - Citizens 2.0.42 (official dist, build 4200)
 - Sentinel 2.9.4 (build 534): detected and version-gated at enable. Autonomous Sentinel targeting is disabled for NULL units (the `SentinelTrait` is never left on a NULL NPC) because Sentinel's damage handling altered combat in live testing. Live verified by a real zombie hit: no Sentinel decision, damage applied (see IMPLEMENTATION_REPORT.md).
-- WorldEdit / FastAsyncWorldEdit: not installed on the test server. No Java 21 runnable build for Paper 1.21.11 was found (see the report). Schematic construction is `BLOCKED` at runtime.
+- WorldEdit / FastAsyncWorldEdit: not used and not required. Construction reads Sponge `.schem` files with its own reader and places blocks only through NPC tasks. The old WorldEdit-based check `construction.physical.placement` stays NOT_TESTED because it needs a WorldEdit runtime that is not installed; it is superseded by the phase 11 live checks.
 
 ## Build
 
@@ -26,6 +26,7 @@ mvn -B clean verify                 # builds target/TotemOfNull.jar and runs the
 mvn -B -q package -DskipTests
 scripts/functional-test.sh          # phases 1-4 on server-functional/, phase 5 live client (server-live/), phases 6-7 behaviour (server-behaviour/)
                                        # phase 8 three armies (server-multi/), phase 9 TOTEM_DESTROYED (server-totem-destroyed/), phase 10 ADMIN_RECALL (server-admin-recall/)
+                                       # phase 11 physical schematic construction (server-construction/)
 ```
 
 Outputs:
@@ -65,6 +66,18 @@ These need a player client on a disposable world and are not verified by the har
 - Combat against other armies with a connected leader, and PASSIVE behaviour.
 - Totem activation modes TOTEM_DESTROYED and ADMIN_RECALL: live-verified in phases 9 and 10. Still NOT_TESTED: pickup transfer of a dropped Totem by a second player, and tab completion for `voidlink` (see `IMPLEMENTATION_REPORT.md`).
 - Skins: set `skins.texture` and `skins.signature` to a valid signed texture, then check the NPCs visually.
+
+## Physical schematic construction
+
+An authorized leader runs `/null build <schematic>`. The plugin reads the file, builds a plan, and assigns idle NULL soldiers of that army as builders. Each builder claims one block, walks to a standing spot next to it, faces it, swings its arm, and the block is placed. A task is complete only after the world shows the exact planned block state. Failed attempts return to the queue and are retried. Blocks are never placed by bulk world edits and no NPC is teleported to build.
+
+**Schematic format.** Only Sponge `.schem` version 2 and version 3 are read. Anything else is rejected with a named reason, for example `Unsupported Sponge schematic version 1: supported versions are 2 and 3.`, or `Not a Sponge schematic: no Version tag (legacy .schematic files are not supported).`. Block entities are rejected. Unknown block states are rejected before any task is created, with the exact state named. Rotation is 0, 90, 180 or 270 degrees. The stored offset is recorded, but the leader chooses the origin. Air is skipped by default and never replaces an existing block.
+
+**Commands.** `/null build <schematic>`, `/null build cancel`, `/null build pause`, `/null build resume`, `/null build status`. A second build for an army is refused while one is active. Schematic names may contain only letters, digits, `_` and `-`.
+
+**Limits (`building.*` in `config.yml`).** `max-schematic-bytes` (16 MB), `max-schematic-dimension` (64, 1–256), `max-schematic-blocks` (4096, 1–100000), `max-concurrent-builders` (4, 1–16), `max-navigation-requests-per-tick` (4, 1–64). Placement reach is 4.5 blocks from the NPC's real eye position. The material is virtual: NPCs do not consume inventory.
+
+**Evidence and limits.** Live evidence: phase 11 in CI (see `IMPLEMENTATION_REPORT.md`, section "Physical schematic construction"). Not yet live-verified: restart restore, combat pause and resume during construction, and reassignment after a builder is removed. Those three checks are NOT_TESTED and state their prerequisites in the harness.
 
 ## Commands and permissions
 
