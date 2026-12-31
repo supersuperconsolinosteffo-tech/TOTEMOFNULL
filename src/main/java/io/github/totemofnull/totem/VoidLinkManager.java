@@ -21,6 +21,8 @@ public final class VoidLinkManager {
     private final Plugin plugin;
     private final PluginSettings settings;
     private final ArmyManager armies;
+    /** Number of Void Links that actually removed an army. One counter, so it does not grow with the armies. */
+    private long executions;
 
     public VoidLinkManager(Plugin plugin, PluginSettings settings, ArmyManager armies) {
         this.plugin = plugin;
@@ -43,6 +45,7 @@ public final class VoidLinkManager {
             return 0;
         }
         plugin.getLogger().log(Level.INFO, "Void Link triggered for army {0}: {1}", new Object[]{army.id(), reason});
+        executions++;
         java.util.List<Location> positions = new java.util.ArrayList<>();
         for (var bot : army.bots()) {
             Location loc = armies.locationOf(bot);
@@ -55,6 +58,11 @@ public final class VoidLinkManager {
             playEffects(loc);
         }
         return removed;
+    }
+
+    /** How many Void Links have executed on this server run. Used by the functional harness to count triggers. */
+    public long executions() {
+        return executions;
     }
 
     private void playEffects(Location loc) {

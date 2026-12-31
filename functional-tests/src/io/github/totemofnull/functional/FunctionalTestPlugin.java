@@ -19,6 +19,7 @@ import org.mcmonkey.sentinel.events.SentinelChaseNewTargetEvent;
 import org.mcmonkey.sentinel.events.SentinelWantsToPathEvent;
 import io.github.totemofnull.totem.NullTotemFactory;
 import io.github.totemofnull.totem.TotemIdentity;
+import io.github.totemofnull.totem.VoidLinkMode;
 import net.citizensnpcs.api.CitizensAPI;
 import net.citizensnpcs.api.npc.NPC;
 import net.citizensnpcs.api.npc.NPCRegistry;
@@ -57,6 +58,7 @@ import java.util.Set;
 import org.bukkit.command.CommandSender;
 import org.bukkit.permissions.Permission;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.meta.ArmorMeta;
 import org.bukkit.inventory.meta.trim.ArmorTrim;
 import org.bukkit.plugin.Plugin;
@@ -181,6 +183,14 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 }
                 case 8 -> {
                     phaseThreeArmies();
+                    return;
+                }
+                case 9 -> {
+                    phaseTotemDestroyed();
+                    return;
+                }
+                case 10 -> {
+                    phaseAdminRecall();
                     return;
                 }
                 default -> check("phase.known", false, "unknown phase " + phase);
@@ -1824,6 +1834,546 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             check("multi.lifecycle.army-c-removed-completely", gone && noTickets,
                     "npcsGone=" + gone + " ticketsGone=" + noTickets);
             check("multi.lifecycle.no-army-left", host.armies().armies().isEmpty(),
+                    "armies=" + host.armies().armies().size());
+            finishSuite();
+        });
+    }
+
+    // ---------------------------------------------------------------- phases 9 and 10: activation modes
+
+    /** Phase 10 administrator: gets totemofnull.admin through a Bukkit permission attachment, never through op. */
+    private static final String ADMIN_CLIENT = "FtAdmin";
+    /** Phase 10 plain player: no operator status and no permission grant. */
+    private static final String PLAIN_CLIENT = "FtPlain";
+
+    /** The army each leader spawned in an activation-mode phase, keyed by client name. */
+    private final Map<String, Army> modeArmies = new HashMap<>();
+    /** Bukkit events observed by {@link ModeEventRecorder}, in order. The FT log quotes them as evidence. */
+    private final List<String> modeEvents = new ArrayList<>();
+    /** The bound Totem of Null dropped by a client in phase 9. */
+    private org.bukkit.entity.Item modeDrop;
+
+    /**
+     * Records the Bukkit events the activation scenarios depend on: the inventory state at PlayerDeathEvent, the drops,
+     * and damage to dropped Totems. The records show what the server really did, independent of the plugin's logic.
+     */
+    private final class ModeEventRecorder implements Listener {
+        private final TotemIdentity identity = new TotemIdentity(host);
+
+        @EventHandler(priority = EventPriority.MONITOR)
+        public void onDeath(org.bukkit.event.entity.PlayerDeathEvent event) {
+            modeEvents.add("death " + event.getEntity().getName()
+                    + " inventoryBound=" + boundCount(event.getEntity().getInventory().getContents())
+                    + " dropsBound=" + boundCount(event.getDrops().toArray(new ItemStack[0]))
+                    + " keepInventory=" + event.getKeepInventory());
+        }
+
+        @EventHandler(priority = EventPriority.MONITOR)
+        public void onDrop(org.bukkit.event.player.PlayerDropItemEvent event) {
+            modeEvents.add("drop " + event.getPlayer().getName() + " bound="
+                    + identity.isTotemOfNull(event.getItemDrop().getItemStack()));
+        }
+
+        @EventHandler(priority = EventPriority.MONITOR)
+        public void onItemDamage(org.bukkit.event.entity.EntityDamageEvent event) {
+            if (event.getEntity() instanceof org.bukkit.entity.Item item && identity.isTotemOfNull(item.getItemStack())) {
+                modeEvents.add("item-damage cause=" + event.getCause() + " damage=" + fmt(event.getFinalDamage())
+                        + " cancelled=" + event.isCancelled());
+            }
+        }
+
+        private long boundCount(ItemStack[] stacks) {
+            long n = 0;
+            for (ItemStack stack : stacks) {
+                if (identity.isTotemOfNull(stack)) {
+                    n++;
+                }
+            }
+            return n;
+        }
+    }
+
+    private long executions() {
+        return host.voidLink().executions();
+    }
+
+    private List<Player> onlineNamed(List<String> names) {
+        List<Player> out = new ArrayList<>();
+        for (String name : names) {
+            Player p = Bukkit.getPlayerExact(name);
+            if (p != null) {
+                out.add(p);
+            }
+        }
+        return out;
+    }
+
+    /** Common start: clients must be connected as real players and the configured mode must be the expected one. */
+    private void phaseActivationMode(List<String> clients, VoidLinkMode expected, Runnable scenario) throws IOException {
+        Bukkit.getPluginManager().registerEvents(new ModeEventRecorder(), this);
+        for (String client : clients) {
+            Path dir = clientDir(client);
+            Files.createDirectories(dir);
+            Files.deleteIfExists(dir.resolve("bot-ack.json"));
+            Files.deleteIfExists(dir.resolve("bot-cmd.json"));
+        }
+        waitTicks(() -> onlineNamed(clients).size() == clients.size(), 2400, () -> {
+            List<Player> players = onlineNamed(clients);
+            check("mode.clients.joined-as-players", players.size() == clients.size(),
+                    "online=" + players.stream().map(Player::getName).toList());
+            VoidLinkMode loaded = host.armies().settings().voidLinkMode;
+            check("mode.config.loaded", loaded == expected, "configured=" + loaded + " expected=" + expected);
+            if (players.size() != clients.size() || loaded != expected) {
+                finishSuite();
+                return;
+            }
+            scenario.run();
+        });
+    }
+
+    /** Spawns two soldiers for each leader through the real chat command, one leader after another. */
+    private void spawnLeaders(List<String> clients, int index, Runnable next) {
+        if (index == clients.size()) {
+            next.run();
+            return;
+        }
+        String client = clients.get(index);
+        Player leader = Bukkit.getPlayerExact(client);
+        leader.setOp(true);
+        clientSays(client, "/null spawn 2 soldier", ack -> waitTicks(
+                () -> armyOf(leader).map(a -> a.bots().size() == 2).orElse(false), 600, () -> {
+                    Optional<Army> army = armyOf(leader);
+                    check("mode.spawn." + client, army.isPresent() && army.get().bots().size() == 2,
+                            army.map(a -> armyEvidence(client, a)).orElse("no army for " + client));
+                    if (army.isEmpty()) {
+                        finishSuite();
+                        return;
+                    }
+                    modeArmies.put(client, army.get());
+                    spawnLeaders(clients, index + 1, next);
+                }));
+    }
+
+    /** Sends a chat line through the client; the server runs it as a real command. */
+    private void clientSays(String client, String text, Consumer<BotAck> then) {
+        clientAction(client, "chat", ",\"text\":\"" + text + "\"", then);
+    }
+
+    private void clientAction(String client, String action, String extraJson, Consumer<BotAck> then) {
+        try {
+            long id = sendCommand(clientDir(client), action, extraJson);
+            awaitAckFrom(clientDir(client), id, 200, "mode.ack." + client + "." + action, then);
+        } catch (IOException ex) {
+            check("mode.ack." + client + "." + action, false, ex.toString());
+            finishSuite();
+        }
+    }
+
+    /** Reads the chat lines the client received since its last read. */
+    private void clientMessages(String client, Consumer<String> then) {
+        waitTicks(() -> false, 20, () -> clientAction(client, "messages", "", ack -> then.accept(ack.detail())));
+    }
+
+    /** Window slot for a Bukkit player-inventory index: hotbar 0-8 is window 36-44, offhand 40 is window 45. */
+    private static int windowSlot(int bukkit) {
+        if (bukkit < 9) {
+            return bukkit + 36;
+        }
+        return bukkit == 40 ? 45 : bukkit;
+    }
+
+    /** Bukkit index of the first bound Totem of Null in the player's inventory, or -1. */
+    private int boundSlot(Player p) {
+        TotemIdentity identity = new TotemIdentity(host);
+        for (int i = 0; i <= 40; i++) {
+            if (identity.isTotemOfNull(p.getInventory().getItem(i))) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** A bound Totem of Null lying within 8 blocks of the player, or null. */
+    private org.bukkit.entity.Item droppedTotem(Player p) {
+        TotemIdentity identity = new TotemIdentity(host);
+        for (Entity e : p.getNearbyEntities(8, 8, 8)) {
+            if (e instanceof org.bukkit.entity.Item item && identity.isTotemOfNull(item.getItemStack())) {
+                return item;
+            }
+        }
+        return null;
+    }
+
+    private long deathCount(String name) {
+        return modeEvents.stream().filter(e -> e.startsWith("death " + name + " ")).count();
+    }
+
+    private String lastDeath(String name) {
+        String last = "none";
+        for (String e : modeEvents) {
+            if (e.startsWith("death " + name + " ")) {
+                last = e;
+            }
+        }
+        return last;
+    }
+
+    /** The army is still registered, every unit is spawned and holds its chunk ticket. */
+    private boolean intact(String client) {
+        Army a = modeArmies.get(client);
+        return a != null && host.armies().army(a.id()).isPresent() && a.bots().size() == 2
+                && a.bots().stream().allMatch(bt -> {
+                    NPC npc = host.armies().npc(bt);
+                    return npc != null && npc.isSpawned() && host.tickets().holds(bt.id());
+                });
+    }
+
+    /** The army is gone from the registry, its leader has none, its NPCs are destroyed and its tickets released. */
+    private boolean voided(String client) {
+        Army a = modeArmies.get(client);
+        return a != null && host.armies().army(a.id()).isEmpty() && host.armies().armyOfLeader(a.leader()).isEmpty()
+                && a.bots().stream().allMatch(bt -> CitizensAPI.getNPCRegistry().getById(bt.npcId()) == null)
+                && a.bots().stream().noneMatch(bt -> host.tickets().holds(bt.id()));
+    }
+
+    private boolean noTrigger(long before, String client) {
+        return executions() == before && intact(client);
+    }
+
+    private Player player(String name) {
+        return Bukkit.getPlayerExact(name);
+    }
+
+    /** Moves the item from one Bukkit slot to another with real clicks, then checks it arrived. */
+    private void moveTotem(String client, int from, int to, String name, long before, Runnable then) {
+        Player p = player(client);
+        clientAction(client, "moveSlot", ",\"from\":" + windowSlot(from) + ",\"to\":" + windowSlot(to), ack -> {
+            check("mode." + name + ".acked", ack.ok(), ack.detail());
+            waitTicks(() -> boundSlot(p) == to, 40, () -> {
+                check("mode." + name + ".slot-changed", boundSlot(p) == to,
+                        "from=" + from + " to=" + to + " now=" + boundSlot(p));
+                check("mode." + name + ".not-triggered", noTrigger(before, client),
+                        "executions=" + executions() + " " + armyEvidence(client, modeArmies.get(client)));
+                then.run();
+            });
+        });
+    }
+
+    /** Drops the hotbar-0 stack with the real drop packet and records the dropped entity. */
+    private void dropTotem(String client, long before, Runnable then) {
+        Player p = player(client);
+        clientAction(client, "dropHeld", ",\"slot\":0", ack -> {
+            check("mode.drop.acked", ack.ok(), ack.detail());
+            waitTicks(() -> droppedTotem(p) != null, 100, () -> {
+                modeDrop = droppedTotem(p);
+                check("mode.drop.item-on-ground", modeDrop != null, "events=" + modeEvents);
+                check("mode.drop.not-triggered", noTrigger(before, client),
+                        "executions=" + executions() + " " + armyEvidence(client, modeArmies.get(client)));
+                if (modeDrop == null) {
+                    finishSuite();
+                    return;
+                }
+                then.run();
+            });
+        });
+    }
+
+    /** Kills a leader with real Bukkit damage and waits until the server has recorded the PlayerDeathEvent. */
+    private void kill(String name, Runnable then) {
+        Player p = player(name);
+        long deaths = deathCount(name);
+        p.damage(1000.0);
+        waitTicks(() -> deathCount(name) == deaths + 1, 100, () -> {
+            check("mode.death.observed." + name, deathCount(name) == deaths + 1, lastDeath(name));
+            waitTicks(() -> false, 40, then);
+        });
+    }
+
+    /** Phase 9 step 1: a vanilla Totem of Undying pops and never starts a Void Link. */
+    private void stepVanillaTotem(Runnable next) {
+        String c = "FtLeaderA";
+        Player a = player(c);
+        long before = executions();
+        a.getInventory().setItemInOffHand(new ItemStack(Material.TOTEM_OF_UNDYING));
+        waitTicks(() -> false, 10, () -> {
+            a.damage(1000.0);
+            waitTicks(() -> a.getInventory().getItemInOffHand().getType() != Material.TOTEM_OF_UNDYING, 100, () -> {
+                check("mode.vanilla.popped-by-real-damage", a.getInventory().getItemInOffHand().getType() != Material.TOTEM_OF_UNDYING
+                        && !a.isDead(), "offhand=" + a.getInventory().getItemInOffHand().getType() + " dead=" + a.isDead());
+                check("mode.vanilla.no-void-link", noTrigger(before, c), "executions=" + executions());
+                next.run();
+            });
+        });
+    }
+
+    /** Phase 9 step 2: giving, moving, storing and dropping the bound Totem never triggers. */
+    private void stepMoveStoreDrop(Runnable next) {
+        String c = "FtLeaderA";
+        Player a = player(c);
+        long before = executions();
+        boolean given = host.commandExecutor().giveTotem(Bukkit.getConsoleSender(), a);
+        check("mode.totem.given", given && boundSlot(a) >= 0, "given=" + given + " slot=" + boundSlot(a));
+        int start = boundSlot(a);
+        moveTotem(c, start, 0, "move", before, () -> moveTotem(c, 0, 9, "store", before,
+                () -> moveTotem(c, 9, 0, "restore", before,
+                        () -> dropTotem(c, before, next))));
+    }
+
+    /** Phase 9 step 3: the dropped Totem survives one tick of fire. Surviving must not trigger. */
+    private void stepFireSurvivor(Runnable next) {
+        String c = "FtLeaderA";
+        org.bukkit.entity.Item item = modeDrop;
+        long before = executions();
+        int eventsBefore = modeEvents.size();
+        item.setFireTicks(20);
+        waitTicks(() -> false, 100, () -> {
+            long hits = modeEvents.subList(eventsBefore, modeEvents.size()).stream()
+                    .filter(e -> e.startsWith("item-damage")).count();
+            check("mode.fire-survivor.fire-damage-observed", hits >= 1, "item-damage events=" + hits);
+            check("mode.fire-survivor.item-alive", item.isValid(), "valid=" + item.isValid());
+            check("mode.fire-survivor.not-triggered", noTrigger(before, c), "executions=" + executions());
+            next.run();
+        });
+    }
+
+    /** Phase 9 step 4: the same dropped Totem burns until the server removes it. Exactly one Void Link for army A. */
+    private void stepFireDestroyed(Runnable next) {
+        String c = "FtLeaderA";
+        org.bukkit.entity.Item item = modeDrop;
+        long before = executions();
+        Army army = modeArmies.get(c);
+        item.setFireTicks(200);
+        waitTicks(() -> !item.isValid(), 400, () -> waitTicks(() -> false, 40, () -> {
+            check("mode.fire-destroyed.item-removed", !item.isValid(), "valid=" + item.isValid() + " " + modeEvents);
+            check("mode.fire-destroyed.void-link-once", executions() == before + 1,
+                    "before=" + before + " after=" + executions());
+            check("mode.fire-destroyed.army-voided", voided(c), armyEvidence(c, army));
+            check("mode.fire-destroyed.others-intact", intact("FtLeaderB") && intact("FtLeaderC"),
+                    armyEvidence("B", modeArmies.get("FtLeaderB")) + " " + armyEvidence("C", modeArmies.get("FtLeaderC")));
+            next.run();
+        }));
+    }
+
+    /**
+     * Phase 9 step 5: leader C dies holding a Totem of Null that belongs to leader B, a copy whose army tag is stale,
+     * and a copy without an owner. None of them may trigger a Void Link.
+     */
+    private void stepCrossOwnerDeath(Runnable next) {
+        TotemIdentity identity = new TotemIdentity(host);
+        Player b = player("FtLeaderB");
+        Player c = player("FtLeaderC");
+        host.commandExecutor().giveTotem(Bukkit.getConsoleSender(), b);
+        int bSlot = boundSlot(b);
+        ItemStack foreign = b.getInventory().getItem(bSlot).clone();
+        b.getInventory().setItem(bSlot, null);
+        host.commandExecutor().giveTotem(Bukkit.getConsoleSender(), c);
+        int cSlot = boundSlot(c);
+        ItemStack template = c.getInventory().getItem(cSlot).clone();
+        c.getInventory().setItem(cSlot, null);
+        ItemStack stale = template.clone();
+        ItemMeta staleMeta = stale.getItemMeta();
+        staleMeta.getPersistentDataContainer().set(identity.armyKey(),
+                org.bukkit.persistence.PersistentDataType.STRING, UUID.randomUUID().toString());
+        stale.setItemMeta(staleMeta);
+        ItemStack noOwner = template.clone();
+        ItemMeta ownerMeta = noOwner.getItemMeta();
+        ownerMeta.getPersistentDataContainer().remove(identity.ownerKey());
+        noOwner.setItemMeta(ownerMeta);
+        c.getInventory().setItem(9, foreign);
+        c.getInventory().setItem(10, stale);
+        c.getInventory().setItem(11, noOwner);
+        check("mode.cross-owner.fixtures-held", c.getInventory().getItem(9) != null && c.getInventory().getItem(10) != null
+                && c.getInventory().getItem(11) != null, "C holds the three fixtures");
+        long before = executions();
+        kill("FtLeaderC", () -> {
+            check("mode.cross-owner.no-void-link", executions() == before, "executions=" + executions()
+                    + " " + lastDeath("FtLeaderC"));
+            check("mode.cross-owner.leaders-intact", intact("FtLeaderB") && intact("FtLeaderC"),
+                    armyEvidence("B", modeArmies.get("FtLeaderB")) + " " + armyEvidence("C", modeArmies.get("FtLeaderC")));
+            next.run();
+        });
+    }
+
+    /** Phase 9 step 6: leader B dies holding its own Curse-of-Vanishing Totem. Exactly one Void Link for army B. */
+    private void stepCurseDeath(Runnable next) {
+        String b = "FtLeaderB";
+        Player p = player(b);
+        host.commandExecutor().giveTotem(Bukkit.getConsoleSender(), p);
+        check("mode.curse-death.totem-held", boundSlot(p) >= 0, "slot=" + boundSlot(p));
+        long before = executions();
+        Army army = modeArmies.get(b);
+        kill(b, () -> {
+            check("mode.curse-death.void-link-once", executions() == before + 1,
+                    "before=" + before + " after=" + executions() + " " + lastDeath(b));
+            check("mode.curse-death.army-voided", voided(b), armyEvidence(b, army));
+            check("mode.curse-death.others-intact", intact("FtLeaderC"), armyEvidence("C", modeArmies.get("FtLeaderC")));
+            next.run();
+        });
+    }
+
+    /** Phase 9 step 7: a bound Totem without Curse of Vanishing is dropped, not destroyed, and must not trigger. */
+    private void stepRetainedDrop(Runnable next) {
+        String c = "FtLeaderC";
+        Player p = player(c);
+        host.commandExecutor().giveTotem(Bukkit.getConsoleSender(), p);
+        int slot = boundSlot(p);
+        ItemStack retained = p.getInventory().getItem(slot).clone();
+        ItemMeta meta = retained.getItemMeta();
+        meta.removeEnchant(org.bukkit.enchantments.Enchantment.VANISHING_CURSE);
+        retained.setItemMeta(meta);
+        p.getInventory().setItem(slot, retained);
+        check("mode.retained.curse-removed", !p.getInventory().getItem(slot).getItemMeta()
+                .hasEnchant(org.bukkit.enchantments.Enchantment.VANISHING_CURSE), "slot=" + slot);
+        long before = executions();
+        kill(c, () -> {
+            check("mode.retained.dropped-on-death", lastDeath(c).contains("dropsBound=1"), lastDeath(c));
+            check("mode.retained.not-triggered", noTrigger(before, c), "executions=" + executions());
+            next.run();
+        });
+    }
+
+    private void phaseTotemDestroyed() throws IOException {
+        List<String> clients = List.of(LEADERS);
+        phaseActivationMode(clients, VoidLinkMode.TOTEM_DESTROYED, () -> spawnLeaders(clients, 0, () ->
+                stepVanillaTotem(() -> stepMoveStoreDrop(() -> stepFireSurvivor(() -> stepFireDestroyed(() ->
+                        stepCrossOwnerDeath(() -> stepCurseDeath(() -> stepRetainedDrop(() -> {
+                            notTested("mode.totem-destroyed.transfer-by-pickup",
+                                    "a second player picking up a dropped Totem is not driven by the client; "
+                                            + "the drop and burn paths are covered instead");
+                            finishModeScenario(clients);
+                        }))))))));
+    }
+
+    /** Phase 10 (ADMIN_RECALL): permission, validation, recall, idempotency, partial cleanup and isolation. */
+    private void phaseAdminRecall() throws IOException {
+        List<String> clients = List.of("FtLeaderA", "FtLeaderB", "FtLeaderC", ADMIN_CLIENT, PLAIN_CLIENT);
+        phaseActivationMode(clients, VoidLinkMode.ADMIN_RECALL, () -> spawnLeaders(List.of(LEADERS), 0, () -> {
+            Player admin = player(ADMIN_CLIENT);
+            Player plain = player(PLAIN_CLIENT);
+            admin.addAttachment(this, "totemofnull.admin", true);
+            check("admin.permission.granted-by-bukkit", admin.hasPermission("totemofnull.admin") && !admin.isOp(),
+                    "op=" + admin.isOp() + " hasPermission=" + admin.hasPermission("totemofnull.admin"));
+            check("admin.permission.absent-for-plain", !plain.hasPermission("totemofnull.admin") && !plain.isOp(),
+                    "op=" + plain.isOp() + " hasPermission=" + plain.hasPermission("totemofnull.admin"));
+            stepPlainDenied(() -> stepInvalidInputs(0, () -> stepRecall("FtLeaderA", () -> stepRepeatRecall("FtLeaderA",
+                    () -> stepPartialRecall("FtLeaderB", () -> stepOperational(() -> {
+                        notTested("admin.tab-completion.permission-aware",
+                                "tab completion needs a client tab_complete exchange; not automated in this phase");
+                        finishModeScenario(clients);
+                    })))))));
+        }));
+    }
+
+    /** The leader UUID that the chat command receives, as a canonical string. */
+    private String leaderOf(String client) {
+        Player p = player(client);
+        return p.getUniqueId().toString();
+    }
+
+    private boolean otherLeadersIntact(String target, Set<String> recalled) {
+        for (String leader : LEADERS) {
+            if (!leader.equals(target) && !recalled.contains(leader) && !intact(leader)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private final Set<String> recalledLeaders = new HashSet<>();
+
+    private void stepPlainDenied(Runnable next) {
+        long before = executions();
+        clientSays(PLAIN_CLIENT, "/null voidlink " + leaderOf("FtLeaderA"), ack -> clientMessages(PLAIN_CLIENT, text -> {
+            check("admin.denied.plain-player", text.contains("Missing permission") && executions() == before
+                    && intact("FtLeaderA") && intact("FtLeaderB") && intact("FtLeaderC"), "chat=" + text);
+            next.run();
+        }));
+    }
+
+    /** Each invalid argument is sent by the administrator; none may remove any army. */
+    private void stepInvalidInputs(int index, Runnable next) {
+        String[][] cases = {
+                {"malformed", "not-a-uuid", "not a canonical leader UUID"},
+                {"no-hyphens", leaderOf("FtLeaderA").replace("-", ""), "not a canonical leader UUID"},
+                {"uppercase", leaderOf("FtLeaderA").toUpperCase(java.util.Locale.ROOT), "not a canonical leader UUID"},
+                {"unknown", UUID.randomUUID().toString(), "No army is led by"},
+                {"armyless", leaderOf(ADMIN_CLIENT), "No army is led by"},
+        };
+        if (index == cases.length) {
+            next.run();
+            return;
+        }
+        String[] tc = cases[index];
+        long before = executions();
+        clientSays(ADMIN_CLIENT, "/null voidlink " + tc[1], ack -> clientMessages(ADMIN_CLIENT, text -> {
+            check("admin.invalid." + tc[0], text.contains(tc[2]) && executions() == before
+                    && intact("FtLeaderA") && intact("FtLeaderB") && intact("FtLeaderC"), "chat=" + text);
+            stepInvalidInputs(index + 1, next);
+        }));
+    }
+
+    /** The administrator recalls one leader's army through the real chat command. */
+    private void stepRecall(String target, Runnable next) {
+        long before = executions();
+        Army army = modeArmies.get(target);
+        clientSays(ADMIN_CLIENT, "/null voidlink " + leaderOf(target), ack -> clientMessages(ADMIN_CLIENT, text -> {
+            recalledLeaders.add(target);
+            check("admin.recall." + target + ".executed", text.contains("Void Link executed")
+                    && executions() == before + 1, "chat=" + text + " executions=" + executions());
+            check("admin.recall." + target + ".army-voided", voided(target), armyEvidence(target, army));
+            check("admin.recall." + target + ".others-intact", otherLeadersIntact(target, recalledLeaders),
+                    "remaining=" + LEADERS.length);
+            next.run();
+        }));
+    }
+
+    /** Recalling an already recalled leader is a no-op that reports the missing army. */
+    private void stepRepeatRecall(String target, Runnable next) {
+        long before = executions();
+        clientSays(ADMIN_CLIENT, "/null voidlink " + leaderOf(target), ack -> clientMessages(ADMIN_CLIENT, text -> {
+            check("admin.repeat." + target + ".idempotent", text.contains("No army is led by") && executions() == before
+                    && otherLeadersIntact(target, recalledLeaders), "chat=" + text);
+            next.run();
+        }));
+    }
+
+    /** One NPC of the target army is removed beforehand; the recall must still remove every remaining unit. */
+    private void stepPartialRecall(String target, Runnable next) {
+        Army army = modeArmies.get(target);
+        Bot first = army.bots().iterator().next();
+        NPC npc = CitizensAPI.getNPCRegistry().getById(first.npcId());
+        check("admin.partial." + target + ".npc-present-before", npc != null, "npc=" + first.npcId());
+        if (npc != null) {
+            npc.destroy();
+        }
+        waitTicks(() -> false, 20, () -> stepRecall(target, next));
+    }
+
+    /** The remaining leader keeps working after the recall: its command is accepted and its army stays spawned. */
+    private void stepOperational(Runnable next) {
+        clientSays("FtLeaderC", "/null passive", ack -> waitTicks(() -> false, 20, () -> {
+            check("admin.others.command-accepted", ack.ok(), ack.detail());
+            check("admin.others.still-operational", intact("FtLeaderC"),
+                    armyEvidence("C", modeArmies.get("FtLeaderC")));
+            next.run();
+        }));
+    }
+
+    /** Quits every client, removes whatever armies remain through the normal path, and confirms the registry is empty. */
+    private void finishModeScenario(List<String> clients) {
+        for (String client : clients) {
+            try {
+                sendCommand(clientDir(client), "quit", "");
+            } catch (IOException ex) {
+                check("mode.cleanup.quit-sent." + client, false, ex.toString());
+            }
+        }
+        waitTicks(() -> onlineNamed(clients).isEmpty(), 200, () -> {
+            check("mode.cleanup.clients-disconnected", onlineNamed(clients).isEmpty(), "online=" + onlineNamed(clients).size());
+            for (Army army : new ArrayList<>(host.armies().armies())) {
+                host.armies().destroyArmy(army);
+            }
+            check("mode.cleanup.registry-empty", host.armies().armies().isEmpty(),
                     "armies=" + host.armies().armies().size());
             finishSuite();
         });

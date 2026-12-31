@@ -23,11 +23,13 @@ SERVER_MAIN="$ROOT/server-functional"
 SERVER_LIVE="$ROOT/server-live"
 SERVER_BEHAVIOUR="$ROOT/server-behaviour"
 SERVER_MULTI="$ROOT/server-multi"
+SERVER_TOTEM_DESTROYED="$ROOT/server-totem-destroyed"
+SERVER_ADMIN_RECALL="$ROOT/server-admin-recall"
 PHASE_TIMEOUT="${PHASE_TIMEOUT:-300}"
 LIVE_TIMEOUT="${LIVE_TIMEOUT:-480}"
 RESULTS="$ROOT/functional-results.txt"
 SUMMARY="$ROOT/functional-summary.txt"
-PHASES="1 2 3 4 5 6 7 8"
+PHASES="1 2 3 4 5 6 7 8 9 10"
 CONFIG_MAIN="$SERVER_MAIN/plugins/TotemOfNull/config.yml"
 FAILED=0
 
@@ -39,15 +41,19 @@ phase_dir() {
     5) echo "$SERVER_LIVE" ;;
     6|7) echo "$SERVER_BEHAVIOUR" ;;
     8) echo "$SERVER_MULTI" ;;
+    9) echo "$SERVER_TOTEM_DESTROYED" ;;
+    10) echo "$SERVER_ADMIN_RECALL" ;;
     *) echo "$SERVER_MAIN" ;;
   esac
 }
 
 # Phases that run a real client.
-needs_client() { case "$1" in 5|6|7|8) return 0 ;; *) return 1 ;; esac; }
+needs_client() { case "$1" in 5|6|7|8|9|10) return 0 ;; *) return 1 ;; esac; }
 
 # Phase 8 leaders: one real client process per leader, each with its own control directory.
 MULTI_LEADERS="FtLeaderA FtLeaderB FtLeaderC"
+# Phase 10 adds an administrator (granted totemofnull.admin through Bukkit) and a plain player (no grant).
+ADMIN_CLIENTS="FtAdmin FtPlain"
 
 [ -f server-deps/paper.jar ] || { fail "server-deps/paper.jar missing"; exit 1; }
 [ -f target/TotemOfNull.jar ] || { fail "target/TotemOfNull.jar missing; run mvn package first"; exit 1; }
@@ -79,6 +85,22 @@ prepare_server() {
   printf 'online-mode=false\nenforce-secure-profile=false\nspawn-protection=0\nlevel-type=flat\ngenerate-structures=false\nview-distance=4\n' > "$dir/server.properties"
 }
 prepare_server "$SERVER_MAIN"
+
+# Writes a fresh plugin config with totem.void-link-mode set to the given mode. The default config is taken from the
+# built jar, so only that one value differs from the shipped defaults. Fails if the key is not found exactly once.
+set_void_link_mode() {
+  local cfg="$1/plugins/TotemOfNull/config.yml"
+  mkdir -p "$(dirname "$cfg")"
+  python3 - "$cfg" "$2" <<'PY' || return 1
+import re, sys, zipfile
+cfg, mode = sys.argv[1], sys.argv[2]
+text = zipfile.ZipFile('target/TotemOfNull.jar').read('config.yml').decode('utf-8')
+new, count = re.subn(r'(?m)^(\s*void-link-mode:)\s*\S+', r'\g<1> ' + mode, text)
+if count != 1:
+    sys.exit(1)
+open(cfg, 'w', encoding='utf-8').write(new)
+PY
+}
 
 wait_for_port() {
   local waited=0
@@ -126,12 +148,24 @@ run_phase() {
     prepare_server "$SERVER_MULTI"
     timeout="$LIVE_TIMEOUT"
   fi
+  if [ "$n" = "9" ]; then
+    # Fresh directory configured for TOTEM_DESTROYED; the mode is fixed before the server reads its config.
+    prepare_server "$SERVER_TOTEM_DESTROYED"
+    set_void_link_mode "$SERVER_TOTEM_DESTROYED" TOTEM_DESTROYED || { fail "phase 9: could not set void-link-mode"; return; }
+    timeout="$LIVE_TIMEOUT"
+  fi
+  if [ "$n" = "10" ]; then
+    # Fresh directory configured for ADMIN_RECALL.
+    prepare_server "$SERVER_ADMIN_RECALL"
+    set_void_link_mode "$SERVER_ADMIN_RECALL" ADMIN_RECALL || { fail "phase 10: could not set void-link-mode"; return; }
+    timeout="$LIVE_TIMEOUT"
+  fi
   if [ "$n" = "7" ]; then
     timeout="$LIVE_TIMEOUT"
     [ -d "$SERVER_BEHAVIOUR/plugins/TotemOfNull/data" ] || fail "phase 7: no saved data from phase 6 in $SERVER_BEHAVIOUR"
   fi
   echo "$n" > "$plugin_dir/phase"
-  if [ "$n" = "8" ]; then
+  if [ "$n" = "8" ] || [ "$n" = "9" ] || [ "$n" = "10" ]; then
     rm -rf "$plugin_dir/clients"
   fi
   if needs_client "$n"; then
@@ -157,8 +191,10 @@ run_phase() {
   local pid=$!
   if needs_client "$n"; then
     if wait_for_port; then
-      if [ "$n" = "8" ]; then
-        for name in $MULTI_LEADERS; do
+      if [ "$n" = "8" ] || [ "$n" = "9" ] || [ "$n" = "10" ]; then
+        clients="$MULTI_LEADERS"
+        if [ "$n" = "10" ]; then clients="$MULTI_LEADERS $ADMIN_CLIENTS"; fi
+        for name in $clients; do
           mkdir -p "$plugin_dir/clients/$name"
           (
             cd "$ROOT" || exit 1
@@ -230,7 +266,7 @@ NOT=$(grep -c '|NOT_TESTED|' "$RESULTS" || true)
 TOTAL=$(grep -c '^FT|' "$RESULTS" || true)
 {
   echo "Functional checks: total=$TOTAL PASS=$PASS FAIL=$FAIL NOT_TESTED=$NOT"
-  echo "Phases: $PHASES (phase 4 runs with combat.inter-army-hostility=false; phase 5 runs with a real client)"
+  echo "Phases: $PHASES (phase 4 runs with combat.inter-army-hostility=false; phase 5 runs with a real client; phase 9 runs with void-link-mode=TOTEM_DESTROYED; phase 10 with ADMIN_RECALL)"
   echo "Failed checks:"
   grep '|FAIL|' "$RESULTS" || echo "  none"
   echo "NOT_TESTED checks:"

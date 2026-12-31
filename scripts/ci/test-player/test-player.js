@@ -9,7 +9,7 @@
 //
 // Usage: node test-player.js --host 127.0.0.1 --port 25565 --username FtLeader --dir <control-dir>
 // Control files in <dir>: bot-cmd.json (written by the harness), bot-ack.json (written here).
-// Actions: status | chat | attackNearest | walk | quit
+// Actions: status | chat | attackNearest | walk | moveSlot | dropHeld | messages | quit
 // The process exits when the connection ends, or when the harness sends quit.
 
 const fs = require('fs');
@@ -34,6 +34,8 @@ let lastId = 0;
 let busy = false;
 let bot = null;
 let ended = false;
+// Chat lines received from the server, newest last. Read by the 'messages' action and then cleared.
+const chatLog = [];
 
 function writeAtomic(file, obj) {
   const tmp = file + '.tmp';
@@ -130,6 +132,39 @@ function walk(cmd) {
   }, ms);
 }
 
+// Moves the item in window slot `from` to window slot `to` with real click packets (the same clicks a player makes).
+// Window slots: hotbar 36-44, main inventory 9-35, offhand 45. The server fires InventoryClickEvent for each click.
+function moveSlot(cmd) {
+  const from = Number(cmd.from);
+  const to = Number(cmd.to);
+  bot.moveSlotItem(from, to).then(() => {
+    ack(cmd.id, true, `moved ${from} -> ${to}`, { snapshot: snapshot() });
+  }).catch((e) => {
+    ack(cmd.id, false, `move ${from} -> ${to} failed: ${e && e.message}`, { snapshot: snapshot() });
+  });
+}
+
+// Drops the whole stack in hotbar slot `slot` (0-8) with the real drop-stack player action, the packet the vanilla
+// client sends for Q with the control held. The server fires PlayerDropItemEvent.
+function dropHeld(cmd) {
+  const slot = Number(cmd.slot);
+  bot.setQuickBarSlot(slot);
+  bot._client.write('block_dig', {
+    status: 3, // DROP_ALL_ITEMS: drops the selected hotbar stack
+    location: { x: 0, y: 0, z: 0 },
+    face: 0,
+    sequence: bot._nextSequence(),
+  });
+  setTimeout(() => ack(cmd.id, true, `dropped stack from hotbar ${slot}`, { snapshot: snapshot() }), 200);
+}
+
+// Returns the chat lines received since the last 'messages' command. Quotes and backslashes are replaced so that the
+// text is a safe JSON string in the ack.
+function messages(cmd) {
+  const lines = chatLog.splice(0, chatLog.length).map((m) => m.replace(/["\\]/g, "'"));
+  ack(cmd.id, true, lines.join(' | '), { count: lines.length });
+}
+
 function handle(cmd) {
   switch (cmd.action) {
     case 'status':
@@ -142,6 +177,12 @@ function handle(cmd) {
       return attackNearest(cmd);
     case 'walk':
       return walk(cmd);
+    case 'moveSlot':
+      return moveSlot(cmd);
+    case 'dropHeld':
+      return dropHeld(cmd);
+    case 'messages':
+      return messages(cmd);
     case 'quit':
       ack(cmd.id, true, 'quitting', { snapshot: snapshot() });
       ended = true;
@@ -151,6 +192,9 @@ function handle(cmd) {
       return ack(cmd.id, false, `unknown action ${cmd.action}`);
   }
 }
+
+// Actions whose ack is written later, after the server has answered; the poll loop stays busy until then.
+const ASYNC_ACTIONS = new Set(['attackNearest', 'walk', 'moveSlot', 'dropHeld']);
 
 function poll() {
   // Before the entity exists only status is answered (with spawned=false), so a harness can see the client's state.
@@ -178,7 +222,7 @@ function poll() {
     ack(cmd.id, false, `exception: ${e && e.message}`);
   }
   // attackNearest and walk complete asynchronously; release the lock when their ack is written.
-  if (cmd.action !== 'attackNearest' && cmd.action !== 'walk') {
+  if (!ASYNC_ACTIONS.has(cmd.action)) {
     busy = false;
   } else {
     const wait = setInterval(() => {
@@ -200,6 +244,17 @@ function connect() {
     auth: 'offline',
     hideErrors: false,
     checkTimeoutInterval: 60 * 1000,
+  });
+  bot.on('message', (msg) => {
+    chatLog.push(msg.toString());
+    if (chatLog.length > 100) {
+      chatLog.splice(0, chatLog.length - 100);
+    }
+  });
+  // The harness kills leaders on purpose; the vanilla client respawns after the death screen, so do the same.
+  bot.on('death', () => {
+    log('died; requesting respawn');
+    setTimeout(() => bot.respawn(), 500);
   });
   bot.once('spawn', () => {
     log(`spawned as ${bot.username} at ${JSON.stringify(bot.entity.position)}`);
