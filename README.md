@@ -105,6 +105,10 @@ Skins: see the Configuration section below. Without a valid signed skin, every r
 
 See `src/main/resources/config.yml`.
 
+**Formation precision:** a ROWS formation slot uses an arrival radius of `(formation.spacing - 0.6) / 2`, clamped to [0.5, 2.0] (0.95 at the default spacing of 2.5). This keeps neighbouring units at least one body width (0.6 blocks) apart. Other owners (BUILD, PASSIVE, REGROUP, COMBAT) keep their own navigation tolerances.
+
+**Skins:** a unit without a valid signed profile gets Citizens' default skin fetch and update turned off, so no request is made for it. A visible black skin requires a valid signed `skins.texture` and `skins.signature`. None is included in the repository, so none is verified (see IMPLEMENTATION_REPORT.md).
+
 **Formation keys:** `formation.type` (`ROWS` or `RING`), `formation.spacing` (1.0–4.0 blocks, default 2.5), `formation.row-width` (1–10 units per row, default 5), `formation.update-interval-ticks` (5–40 ticks, default 10), `army.follow-distance` (default 3.0).
 
 **Skin keys:** `skins.texture` and `skins.signature` are the default skin; `skins.ranks.<RANK>.texture` and `.signature` override it for one rank. Both values must come from a signed profile response: the `value` and `signature` of its `textures` property. The plugin checks only the format (base64, a SKIN entry with a URL, and a present signature). It does not verify the signature and never creates or repairs values. An empty or invalid value leaves the rank on the armour-only look, and the startup log reports each rank's status. No skin is configured in the default configuration, so the default server runs with the armour-only look. Global friendly fire is always disabled and Thorns is always prohibited; the plugin reports any override as a validation error. `combat.inter-army-hostility` (default `true`) controls whether different NULL armies damage each other. Members of the same army never damage each other.

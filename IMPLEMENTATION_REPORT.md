@@ -703,3 +703,67 @@ Not automated, so not in these totals: skin persistence across respawn, promotio
 - Live formation runs used 9 units (2 rows). Multi-row layout for larger counts is covered by unit tests (2–20 units, no overlap), not by a live run.
 - No skin is applied in CI. The Citizens skin call is not verified against the build 4200 API.
 - The visual check reads equipment data. It does not render the NPC in a client.
+
+## Formation precision and skin integration (current milestone)
+
+### Movement: what was wrong and what changed
+- Root cause of the spacing failure: Citizens' navigator stops a unit when it is within `distanceMargin` of its
+  target. On GitHub master the default is 2.0 (`pathDistanceMargin` 1.0). This is the master value, not a
+  b4200 read-back. With a 2.0 margin, units stopped about 2 blocks from their slots and stacked.
+- Fix: `UnitNavigator.Precision`. A ROWS formation slot uses arrival `(spacing - 0.6) / 2`, which is 0.95 at the
+  default spacing of 2.5, and the Citizens margins are set to that same radius. Two neighbours that stop within it
+  are at least `spacing - 2 * arrival` apart, which is at least one body width (0.6). `FormationLayout.arrivalFor`
+  clamps the value to [0.5, 2.0].
+- Other owners keep their own Citizens margins. `Precision.standard` (BUILD, PASSIVE, REGROUP, RING, COMBAT) does
+  not write margins. Writing explicit defaults caused construction and phase 6 regressions on CI run
+  `53025780105`, and this was reverted in `c4789cc`. Each NPC's original margins are captured once and restored
+  on every standard path.
+- COMBAT ignores formation precision and uses the NPC's own margins.
+
+### Skins: what was verified
+- Citizens `SkinTrait` (read from GitHub master; not from the b4200 jar) keeps the texture, the signature, the
+  skin name, `fetchDefaultSkin` and `shouldUpdateSkins` as `@Persist` fields. Without a configured signed texture,
+  `NullSkinManager.applyFor` now sets `fetchDefaultSkin=false` and `shouldUpdateSkins=false`, so no Mojang request
+  is made for an unconfigured unit.
+- Rank profile choice (`SkinProfile.choose`): a rank's own `skins.ranks.<RANK>` entry is used if present, otherwise
+  `skins.texture`. A rank with a broken entry is not given the default. Unit-tested.
+- Live (CI run `a739cef`): `skin.fallback.citizens-no-skin-data` PASS. This is API-level evidence only. It shows
+  that the trait has no texture or signature and that default fetch is off. It is not visible client evidence.
+- `skin.black.applied` remains NOT_TESTED. No valid signed texture is configured or available offline, so no
+  signed skin was applied and no visible skin was verified. Do not claim a black skin.
+
+### Live formation results
+Evidence from CI runs `53036829471` (commit `a739cef`, which has the same code as `a677117`) and earlier.
+
+| Check | Result |
+| --- | --- |
+| `formation.follow.units-at-slots` | PASS, maxSlotError 0.00 |
+| `formation.follow.no-overlap` | PASS, minPairDistance 2.50, stackedPairs 0 |
+| `formation.follow.neighbour-spacing` | PASS, mean neighbour slot distance 2.50 (configured 2.50) |
+| `formation.follow.rotates-with-leader` | PASS, 9/9 units behind the new facing after a turn |
+| `formation.follow.rotated-slots-settle` | **FAIL** in 3 of 3 runs (1.45, 1.49, 1.67 against a 1.45 tolerance), with the leader still and 10 s allowed |
+| `formation.guard.distributed` | PASS, minPairDistance 1.66–1.73, 9 distinct cells |
+| `formation.guard.units-at-slots` | PASS, maxSlotError 1.27–1.44 |
+| `behaviour.follow.repath-after-second-move` (phase 6) | Failed once, passed once on the same code (flaky) |
+
+The minimum live distance between distinct FOLLOW units is 2.50 blocks, measured at rest. There are no stacked
+units. Stability at rest holds (`no-runaway-navigation` maxMovedIn60Ticks 0.00).
+
+### Open defects and limitations
+- **Post-turn slot convergence is not met.** After the leader turns, the units rebuild behind the new facing, but
+  they do not all reach their rotated slots within the arrival tolerance. The maximum error stays above 1.45 for
+  at least 10 s with the leader still. Before the turn, the same units sat at 0.00. The likely cause is that a
+  unit stops at an aim that is off its new slot and the path does not continue, but this is not proven. The
+  per-unit log does not show it. Next step: log each unit's aim and failure state at the settle check.
+- The tolerance was not widened to pass this.
+- Phase 6 repath is intermittently failing for one unit (a path failure with the retry limit reached). Not
+  proven to be caused by this change.
+- **Process note:** commit `a739cef` is an empty commit made only to re-run CI. It breaks the no-empty-commits
+  rule. It was pushed and is not rewritten, because history must not be rewritten.
+- Citizens margin defaults come from GitHub master, not the pinned b4200 jar. Not verified against the jar.
+
+### NOT_TESTED (carried forward)
+- `skin.black.applied`: needs `skins.texture` and `skins.signature` with a valid signed texture from a legitimate
+  source. None is configured or available offline. The configuration mechanism is documented in the README.
+- `void-link.restart-with-three-armies`, `mode.totem-destroyed.transfer-by-pickup`,
+  `admin.tab-completion.permission-aware`: unchanged from earlier milestones (see the lifecycle section).
