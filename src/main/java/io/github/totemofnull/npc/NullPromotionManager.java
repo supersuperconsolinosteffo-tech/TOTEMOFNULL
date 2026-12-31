@@ -14,11 +14,14 @@ public final class NullPromotionManager {
 
     private final NullNameGenerator names;
     private final NullEquipmentManager equipment;
+    private final NullSkinManager skins;
     private final boolean apexEnabled;
 
-    public NullPromotionManager(NullNameGenerator names, NullEquipmentManager equipment, boolean apexEnabled) {
+    public NullPromotionManager(NullNameGenerator names, NullEquipmentManager equipment, NullSkinManager skins,
+                                boolean apexEnabled) {
         this.names = names;
         this.equipment = equipment;
+        this.skins = skins;
         this.apexEnabled = apexEnabled;
     }
 
@@ -41,6 +44,8 @@ public final class NullPromotionManager {
         try {
             equipment.apply(npc, target, leaderProfile);
             npc.setName(newName);
+            // The new rank's skin is requested only here, after the name and equipment succeeded.
+            skins.applyFor(npc, target);
         } catch (RuntimeException ex) {
             equipment.apply(npc, oldRank, leaderProfile);
             npc.setName(oldName);

@@ -22,14 +22,37 @@ combat:
 
 army:
   default-mode: FOLLOW
-  follow-distance: 3.0
+  follow-distance: 3.0      # distance from the leader to the front row of FOLLOW units
   guard-radius: 12.0
 
+formation:
+  # ROWS: units stand in rows behind the leader (FOLLOW, REGROUP) or in a grid around the guard point (GUARD).
+  # RING: the previous single-ring layout, kept for comparison.
+  type: ROWS
+  spacing: 1.5              # blocks between neighbours in a row and between rows (1.0-4.0)
+  row-width: 5              # units per row (1-10)
+  update-interval-ticks: 10 # how often formation goals are recalculated (5-40)
+
 skins:
-  # Base64 texture and signature for a fully black skin. Leave empty to report the
-  # missing skin instead of silently applying a player skin.
+  # Default signed skin (base64 texture and base64 signature, as issued by the Minecraft profile service).
+  # Leave empty to use the armour-only fallback. Invalid values are rejected and reported at start.
   texture: ""
   signature: ""
+  # Optional per-rank overrides. A rank without an entry uses the default above.
+  # Example: ranks: { GENERAL: { texture: "...", signature: "..." } }
+  ranks:
+    SOLDIER:
+      texture: ""
+      signature: ""
+    GENERAL:
+      texture: ""
+      signature: ""
+    COMMANDER:
+      texture: ""
+      signature: ""
+    APEX:
+      texture: ""
+      signature: ""
 
 naming:
   soldier:
@@ -49,8 +72,10 @@ armor:
   material: NETHERITE
   trim-pattern: FLOW
   soldier-trim: NETHERITE
+  # Visual profile per rank (see README). GENERAL: chestplate. COMMANDER: helmet and chestplate.
+  # APEX: all four pieces.
   general-chestplate-trim: REDSTONE
-  commander-chestplate-trim: QUARTZ
+  commander-chestplate-trim: AMETHYST
   apex-chestplate-trim: QUARTZ
   leader-profile:
     enabled: false

@@ -83,13 +83,14 @@ public final class TotemOfNullPlugin extends JavaPlugin {
         TotemIdentity identity = new TotemIdentity(this);
         NullSkinManager skins = new NullSkinManager(settings);
         if (!skins.isConfigured()) {
-            getLogger().warning("skins.texture and skins.signature are not set. NULL units will not receive the black skin.");
+            getLogger().warning("No valid skin profile is configured. NULL units use the armour-only fallback (see the skin report).");
         }
         NullEquipmentManager equipment = new NullEquipmentManager(settings);
         sentinel = new SentinelBridge(getLogger());
         sentinel.initialise();
         NullNPCFactory npcFactory = new NullNPCFactory(equipment, skins, sentinel, getLogger());
-        armies = new ArmyManager(settings, npcFactory, equipment, getLogger());
+        armies = new ArmyManager(settings, npcFactory, equipment, skins, getLogger());
+        skins.report().forEach(getLogger()::info);
         builds = new BuildManager(this, settings, armies);
         combat = new CombatManager(this, settings, armies, builds);
         voidLink = new VoidLinkManager(this, settings, armies);
@@ -129,7 +130,8 @@ public final class TotemOfNullPlugin extends JavaPlugin {
         command.setTabCompleter(new NullCommandTabCompleter(armies, schematics));
 
         // Movement and combat run on separate short intervals; construction runs more frequently.
-        tasks.add(Bukkit.getScheduler().runTaskTimer(this, armies::tickMovement, 10L, 10L));
+        tasks.add(Bukkit.getScheduler().runTaskTimer(this, armies::tickMovement, settings.formationUpdateTicks,
+                settings.formationUpdateTicks));
         tasks.add(Bukkit.getScheduler().runTaskTimer(this, combat::tick, 5L, 5L));
         tasks.add(Bukkit.getScheduler().runTaskTimer(this, this::refreshChunkTickets, 5L, 5L));
         tasks.add(Bukkit.getScheduler().runTaskTimer(this, builds::tick, 2L, 2L));

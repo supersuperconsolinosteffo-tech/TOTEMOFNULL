@@ -110,16 +110,8 @@ public final class NullEquipmentManager {
 
     /** The trim material for each slot of a standard rank. */
     public Map<ArmorTrimSpec.Slot, String> rankTrims(NullRank rank) {
-        Map<ArmorTrimSpec.Slot, String> map = new EnumMap<>(ArmorTrimSpec.Slot.class);
-        map.putAll(ArmorTrimSpec.forRank(rank));
-        switch (rank) {
-            case GENERAL -> map.put(ArmorTrimSpec.Slot.CHESTPLATE, settings.generalChestplateTrim);
-            case COMMANDER -> map.put(ArmorTrimSpec.Slot.CHESTPLATE, settings.commanderChestplateTrim);
-            case APEX -> map.put(ArmorTrimSpec.Slot.CHESTPLATE, settings.apexChestplateTrim);
-            default -> {
-            }
-        }
-        return map;
+        return ArmorTrimSpec.forRank(rank, settings.generalChestplateTrim, settings.commanderChestplateTrim,
+                settings.apexChestplateTrim);
     }
 
     private Map<ArmorTrimSpec.Slot, String> leaderTrims() {

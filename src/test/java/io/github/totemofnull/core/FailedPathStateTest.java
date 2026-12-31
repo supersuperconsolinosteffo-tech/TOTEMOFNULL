@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class FailedPathStateTest {
 
-    /** The production controller passes ticks in steps of this size (MOVEMENT_TICK_INTERVAL). */
+    /** The production controller passes ticks in steps of this size (formation.update-interval-ticks). */
     private static final int STEP = 10;
 
     private static final double[] GOAL = {10.0, 64.0, 10.0};

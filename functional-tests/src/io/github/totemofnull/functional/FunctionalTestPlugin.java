@@ -38,6 +38,10 @@ import org.bukkit.damage.DamageSource;
 import org.bukkit.damage.DamageType;
 import org.bukkit.scheduler.BukkitRunnable;
 import io.github.totemofnull.core.ChunkTicketManager;
+import io.github.totemofnull.core.FormationLayout;
+import io.github.totemofnull.npc.NullEquipmentManager;
+import io.github.totemofnull.npc.WeaponPolicy;
+import java.util.Arrays;
 import io.github.totemofnull.construction.BuildSession;
 import io.github.totemofnull.construction.BuildTaskQueue;
 import java.util.function.BooleanSupplier;
@@ -215,6 +219,10 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                     phaseRestartRestore();
                     return;
                 }
+                case 16 -> {
+                    phaseFormation();
+                    return;
+                }
                 default -> check("phase.known", false, "unknown phase " + phase);
             }
         } catch (RuntimeException | IOException ex) {
@@ -326,8 +334,8 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         phaseTotemIdentity(armies, army, settings);
 
         // Skin: no texture or signature is configured in the test server, so no skin can be applied.
-        check("skin.failure.handled", !new NullSkinManager(settings).applyBlackSkin(
-                registry.getById(bots.get(0).npcId())) && registry.getById(bots.get(0).npcId()).isSpawned(),
+        check("skin.failure.handled", !new NullSkinManager(settings).applyFor(
+                registry.getById(bots.get(0).npcId()), NullRank.SOLDIER) && registry.getById(bots.get(0).npcId()).isSpawned(),
                 "unconfigured skin reports false and keeps the NPC");
         notTested("skin.black.applied", "requires skins.texture and skins.signature; no valid signed texture is available offline");
         checkSentinel(registry, bots.get(0), base);
@@ -893,7 +901,8 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         ItemStack chest = npc.getOrAddTrait(Equipment.class).get(Equipment.EquipmentSlot.CHESTPLATE);
         String expectedMaterial = switch (rank) {
             case GENERAL -> "redstone";
-            case COMMANDER, APEX -> "quartz";
+            case COMMANDER -> "amethyst";
+            case APEX -> "quartz";
             default -> "netherite";
         };
         ArmorTrim trim = chest != null && chest.getItemMeta() instanceof ArmorMeta meta ? meta.getTrim() : null;
@@ -4540,5 +4549,352 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         check("construction.physical.npc-placement", wallOk && stairOk,
                 "wall=" + wallOk + " stair=" + stairOk + " placedByNpc="
                         + (wallSession == null ? -1 : wallSession.placed()) + "+" + (stairSession == null ? -1 : stairSession.placed()));
+    }
+
+    // ---------------------------------------------------------------- phase 16: visual identity and formations
+
+    /** Units are checked against their slot within this distance (blocks), which allows for path and body offsets. */
+    private static final double SLOT_TOLERANCE = 2.0;
+
+    private void phaseFormation() {
+        resetControlFiles();
+        awaitLivePlayer(bot -> runSteps(formationSteps(bot), 0, this::finishSuite));
+    }
+
+    private List<Step> formationSteps(Player leader) {
+        List<Step> s = new ArrayList<>();
+        // The leader stands on the base site, as in phase 6, and the client reports ready before any command.
+        s.add(verify(() -> {
+            World world = leader.getWorld();
+            int y = world.getHighestBlockYAt((int) BASE_X, (int) BASE_Z) + 1;
+            leader.teleport(new Location(world, BASE_X, y, BASE_Z));
+        }));
+        s.add(pause(60));
+        s.add(clientReady("formation-start"));
+        s.add(say("spawn", "/null spawn 9 soldier"));
+        s.add(waitThen(() -> liveArmy() != null && liveArmy().bots().size() == 9 && allSpawned(), 600, () ->
+                check("formation.spawn.nine-units", liveArmy() != null && liveArmy().bots().size() == 9 && allSpawned(),
+                        "units=" + (liveArmy() == null ? -1 : liveArmy().bots().size()))));
+        s.add(verify(() -> visualCheck("formation.visual.soldier", null)));
+        s.add(say("follow", "/null follow"));
+
+        // FOLLOW: rows behind the leader, no overlap, every unit at its slot.
+        s.add(waitThen(this::allNearFollowSlots, 1200, () -> {
+            List<Location> at = positions(liveArmy());
+            Location l = leaderNow();
+            int rows = distinctRows(at, l);
+            check("formation.follow.multiple-rows", rows == 2, "rows=" + rows + " for 9 units with row width 5");
+            check("formation.follow.units-at-slots", allNearFollowSlots(), "slot tolerance " + SLOT_TOLERANCE);
+            double minPair = minPairDistance(at);
+            check("formation.follow.no-overlap", minPair >= 1.0, "minPairDistance=" + fmt(minPair));
+            long behind = at.stream().filter(p -> behindLeader(p, l, 2.5)).count();
+            check("formation.follow.behind-leader", behind == at.size(), "behind=" + behind + "/" + at.size());
+        }));
+
+        // The leader turns and walks east. The formation rebuilds behind the new facing.
+        s.add(walk("east", -90, 3000));
+        s.add(waitThen(this::allNearFollowSlots, 1500, () -> {
+            List<Location> at = positions(liveArmy());
+            Location l = leaderNow();
+            long behind = at.stream().filter(p -> behindLeader(p, l, 2.0)).count();
+            check("formation.follow.rotates-with-leader", behind == at.size() && allNearFollowSlots(),
+                    "behindNewFacing=" + behind + "/" + at.size());
+            memo.put("formation.settled", at);
+        }));
+        s.add(pause(60));
+        s.add(verify(() -> {
+            @SuppressWarnings("unchecked")
+            List<Location> before = (List<Location>) memo.get("formation.settled");
+            List<Location> now = positions(liveArmy());
+            double worst = 0;
+            for (int i = 0; before != null && i < Math.min(before.size(), now.size()); i++) {
+                worst = Math.max(worst, before.get(i).distance(now.get(i)));
+            }
+            check("formation.follow.no-runaway-navigation", before != null && worst <= 0.6,
+                    "maxMovedIn60Ticks=" + fmt(worst) + " while the leader is still");
+        }));
+
+        // Combat takes priority over formation navigation, and the formation resumes afterwards.
+        s.add(next -> formationCombat(next));
+
+        // GUARD: a grid around the guard point, no stacking, inside the guard radius.
+        s.add(say("guard", "/null guard"));
+        s.add(waitThen(this::allNearGuardSlots, 1500, () -> {
+            List<Location> at = positions(liveArmy());
+            double minPair = minPairDistance(at);
+            long cells = at.stream().map(p -> (long) Math.floor(p.getX()) * 100003L + (long) Math.floor(p.getZ()))
+                    .distinct().count();
+            check("formation.guard.distributed", minPair >= 1.0 && cells >= 9,
+                    "minPairDistance=" + fmt(minPair) + " distinctCells=" + cells);
+            Location guard = liveArmy().guardPoint();
+            double far = 0;
+            for (Location p : at) {
+                far = Math.max(far, Math.hypot(p.getX() - guard.getX(), p.getZ() - guard.getZ()));
+            }
+            check("formation.guard.inside-radius", far <= host.armies().settings().guardRadius,
+                    "farthestUnit=" + fmt(far) + " radius=" + host.armies().settings().guardRadius);
+            check("formation.guard.units-at-slots", allNearGuardSlots(), "slot tolerance " + SLOT_TOLERANCE);
+        }));
+
+        // REGROUP: units return to the formation of their leader.
+        s.add(say("follow-again", "/null follow"));
+        s.add(waitThen(this::allNearFollowSlots, 1500, () -> check("formation.follow.restored-after-guard",
+                allNearFollowSlots(), "back in rows behind the leader")));
+        s.add(say("regroup", "/null regroup"));
+        s.add(waitThen(() -> allNearFollowSlots() && liveArmy().bots().stream()
+                .allMatch(b -> b.state() == BotState.FOLLOW), 1500, () -> check("formation.regroup.rebuilt",
+                liveArmy().bots().stream().allMatch(b -> b.state() == BotState.FOLLOW) && allNearFollowSlots(),
+                "states=" + liveArmy().bots().stream().map(b -> b.state().name()).distinct().toList())));
+
+        // Visual identity by rank: promote one unit through every rank and check its real equipment each time.
+        s.add(verify(() -> memo.put("formation.promotee", liveArmy().bots().iterator().next().id())));
+        for (NullRank rank : new NullRank[] {NullRank.GENERAL, NullRank.COMMANDER, NullRank.APEX}) {
+            s.add(promote(rank));
+            s.add(verify(() -> visualCheck("formation.visual." + rank.name().toLowerCase(java.util.Locale.ROOT), rank)));
+        }
+
+        // Skins: no skin is configured in this run, so every rank uses the armour-only fallback and still has armour.
+        s.add(verify(() -> {
+            NullSkinManager none = new NullSkinManager(host.armies().settings());
+            boolean noProfile = Arrays.stream(NullRank.values()).noneMatch(none::hasProfile);
+            check("skin.fallback.no-profile-without-config", noProfile && !none.isConfigured(),
+                    "configured=" + none.isConfigured());
+            check("skin.fallback.report-covers-every-rank", none.report().size() == NullRank.values().length,
+                    "lines=" + none.report().size());
+            boolean armoured = liveArmy().bots().stream().allMatch(b -> {
+                NPC npc = host.armies().npc(b);
+                return npc != null && npc.getOrAddTrait(Equipment.class).get(Equipment.EquipmentSlot.HELMET) != null;
+            });
+            check("skin.fallback.units-keep-armour", armoured, "every unit has a helmet");
+        }));
+
+        s.add(say("killall", "/null killall"));
+        s.add(waitThen(() -> liveArmy() == null || liveArmy().bots().isEmpty(), 600, () ->
+                check("formation.cleanup.units-removed", liveArmy() == null || liveArmy().bots().isEmpty(), "cleaned")));
+        return s;
+    }
+
+    private boolean allSpawned() {
+        Army army = liveArmy();
+        return army != null && army.bots().stream().allMatch(b -> {
+            NPC npc = host.armies().npc(b);
+            return npc != null && npc.isSpawned();
+        });
+    }
+
+    /** Positions of the army's units in army order. Units without a location are skipped. */
+    private List<Location> positions(Army army) {
+        List<Location> out = new ArrayList<>();
+        if (army == null) {
+            return out;
+        }
+        for (Bot b : army.bots()) {
+            Location l = host.armies().locationOf(b);
+            if (l != null) {
+                out.add(l);
+            }
+        }
+        return out;
+    }
+
+    /** The FOLLOW slot of every unit, using the production layout and the current settings. */
+    private List<double[]> followSlots(Army army) {
+        PluginSettings st = host.armies().settings();
+        Location l = leaderNow();
+        int count = army.size();
+        List<double[]> out = new ArrayList<>();
+        int i = 0;
+        for (Bot ignored : army.bots()) {
+            out.add(FormationLayout.follow(l.getX(), l.getZ(), l.getYaw(), i++, count, st.followDistance,
+                    st.formationSpacing, st.formationRowWidth, 0));
+        }
+        return out;
+    }
+
+    private List<double[]> guardSlots(Army army) {
+        PluginSettings st = host.armies().settings();
+        Location g = army.guardPoint();
+        int count = army.size();
+        List<double[]> out = new ArrayList<>();
+        int i = 0;
+        for (Bot ignored : army.bots()) {
+            out.add(FormationLayout.guard(g.getX(), g.getZ(), i++, count, st.formationSpacing, st.formationRowWidth,
+                    st.guardRadius * 0.8, 0));
+        }
+        return out;
+    }
+
+    private boolean nearSlots(List<double[]> slots) {
+        Army army = liveArmy();
+        if (army == null || army.bots().isEmpty() || slots.size() != army.size()) {
+            return false;
+        }
+        List<Location> at = positions(army);
+        if (at.size() != slots.size()) {
+            return false;
+        }
+        for (int i = 0; i < at.size(); i++) {
+            double[] p = slots.get(i);
+            if (Math.hypot(at.get(i).getX() - p[0], at.get(i).getZ() - p[1]) > SLOT_TOLERANCE) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean allNearFollowSlots() {
+        Army army = liveArmy();
+        return army != null && nearSlots(followSlots(army));
+    }
+
+    private boolean allNearGuardSlots() {
+        Army army = liveArmy();
+        return army != null && army.guardPoint() != null && nearSlots(guardSlots(army));
+    }
+
+    private static double minPairDistance(List<Location> points) {
+        double min = Double.MAX_VALUE;
+        for (int i = 0; i < points.size(); i++) {
+            for (int j = i + 1; j < points.size(); j++) {
+                min = Math.min(min, points.get(i).distance(points.get(j)));
+            }
+        }
+        return min == Double.MAX_VALUE ? 0 : min;
+    }
+
+    /** Number of distinct rows, counted from the leader's facing in steps of the configured spacing. */
+    private int distinctRows(List<Location> at, Location leader) {
+        PluginSettings st = host.armies().settings();
+        double yaw = Math.toRadians(leader.getYaw());
+        double fx = -Math.sin(yaw);
+        double fz = Math.cos(yaw);
+        Set<Long> rows = new HashSet<>();
+        for (Location p : at) {
+            double behind = -((p.getX() - leader.getX()) * fx + (p.getZ() - leader.getZ()) * fz);
+            rows.add(Math.round((behind - st.followDistance) / st.formationSpacing));
+        }
+        return rows.size();
+    }
+
+    private boolean behindLeader(Location p, Location leader, double minBehind) {
+        double yaw = Math.toRadians(leader.getYaw());
+        double fx = -Math.sin(yaw);
+        double fz = Math.cos(yaw);
+        return -((p.getX() - leader.getX()) * fx + (p.getZ() - leader.getZ()) * fz) > minBehind;
+    }
+
+    /** Combat interrupts formation navigation; the formation resumes when combat ends. Real zombie damage, as in phase 12. */
+    private void formationCombat(Runnable next) {
+        Army army = liveArmy();
+        if (army == null || army.bots().isEmpty()) {
+            check("formation.combat.setup", false, "no army");
+            finishSuite();
+            return;
+        }
+        Bot victim = army.bots().iterator().next();
+        NPC body = host.armies().npc(victim);
+        Location at = body.getEntity().getLocation();
+        Zombie zombie = at.getWorld().spawn(at.clone().add(2, 0, 0), Zombie.class, z -> {
+            z.setAI(false);
+            z.setPersistent(true);
+            z.setInvulnerable(true);
+        });
+        ((LivingEntity) body.getEntity()).damage(4.0, zombie);
+        waitTicksOutcome(() -> army.bots().stream().anyMatch(b -> b.state() == BotState.COMBAT), 200, started -> {
+            check("formation.combat.started", started, "states=" + army.bots().stream().map(b -> b.state().name()).toList());
+            // Let the navigator hand over before inspecting it.
+            waitTicksOutcome(() -> false, 40, ignored -> {
+                List<String> navs = army.bots().stream().map(b -> host.armies().navigator().describe(b.id())).toList();
+                boolean noMovement = navs.stream().noneMatch(d -> d.contains("owner=MOVEMENT"));
+                boolean combatOwns = navs.stream().anyMatch(d -> d.contains("owner=COMBAT"));
+                check("formation.combat.interrupts-formation-navigation", started && noMovement && combatOwns,
+                        "movementOwners=" + navs.stream().filter(d -> d.contains("owner=MOVEMENT")).count()
+                                + " combatOwners=" + navs.stream().filter(d -> d.contains("owner=COMBAT")).count());
+                zombie.remove();
+                waitTicksOutcome(() -> army.bots().stream().allMatch(b -> b.state() == BotState.FOLLOW), 600, ended -> {
+                    check("formation.combat.ended-and-mode-restored", ended,
+                            "states=" + army.bots().stream().map(b -> b.state().name()).distinct().toList());
+                    waitTicksOutcome(this::allNearFollowSlots, 1200, back -> {
+                        check("formation.combat.formation-resumes", back, "units back at their FOLLOW slots");
+                        next.run();
+                    });
+                });
+            });
+        });
+    }
+
+    /** Promotes the tracked unit through the real chat command, then waits for the rank to change. */
+    private Step promote(NullRank rank) {
+        return next -> {
+            Bot target = liveArmy().bot((UUID) memo.get("formation.promotee"));
+            try {
+                long id = sendBot("chat", ",\"text\":\"/null promote " + target.username() + " "
+                        + rank.name().toLowerCase(java.util.Locale.ROOT) + "\"");
+                awaitAck(id, 100, "formation.promote.sent." + rank, ack -> waitTicksOutcome(
+                        () -> target.rank() == rank, 300, met -> {
+                            check("formation.promote.rank-" + rank.name().toLowerCase(java.util.Locale.ROOT), met,
+                                    "rank=" + target.rank() + " name=" + target.username());
+                            next.run();
+                        }));
+            } catch (IOException ex) {
+                check("formation.promote.sent." + rank, false, ex.toString());
+                finishSuite();
+            }
+        };
+    }
+
+    /**
+     * Checks the real equipment of every unit (or of the promoted unit when {@code only} is null, every unit is checked
+     * against its own rank). Thorns is never present, and the trim, armour and weapon match the rank profile.
+     */
+    private void visualCheck(String checkName, NullRank onlyRank) {
+        Army army = liveArmy();
+        List<String> problems = new ArrayList<>();
+        int checked = 0;
+        for (Bot b : army == null ? List.<Bot>of() : army.bots()) {
+            if (onlyRank != null && b.rank() != onlyRank) {
+                continue;
+            }
+            NPC npc = host.armies().npc(b);
+            String problem = npc == null ? "no NPC" : visualProblem(npc, b.rank());
+            checked++;
+            if (problem != null) {
+                problems.add(b.username() + ": " + problem);
+            }
+        }
+        check(checkName, checked > 0 && problems.isEmpty(), "checked=" + checked + " problems=" + problems);
+    }
+
+    private String visualProblem(NPC npc, NullRank rank) {
+        Equipment equipment = npc.getOrAddTrait(Equipment.class);
+        Map<ArmorTrimSpec.Slot, String> trims = host.armies().equipment().rankTrims(rank);
+        Map<ArmorTrimSpec.Slot, Equipment.EquipmentSlot> slots = Map.of(
+                ArmorTrimSpec.Slot.HELMET, Equipment.EquipmentSlot.HELMET,
+                ArmorTrimSpec.Slot.CHESTPLATE, Equipment.EquipmentSlot.CHESTPLATE,
+                ArmorTrimSpec.Slot.LEGGINGS, Equipment.EquipmentSlot.LEGGINGS,
+                ArmorTrimSpec.Slot.BOOTS, Equipment.EquipmentSlot.BOOTS);
+        for (Map.Entry<ArmorTrimSpec.Slot, Equipment.EquipmentSlot> entry : slots.entrySet()) {
+            ItemStack item = equipment.get(entry.getValue());
+            String piece = entry.getKey().name();
+            if (item == null || item.getType() != Material.valueOf("NETHERITE_" + piece)) {
+                return piece + " is not netherite armour";
+            }
+            ArmorTrim trim = item.getItemMeta() instanceof ArmorMeta meta ? meta.getTrim() : null;
+            String wanted = trims.get(entry.getKey()).toLowerCase(java.util.Locale.ROOT);
+            if (trim == null || !trim.getMaterial().getKey().getKey().equals(wanted)
+                    || !trim.getPattern().getKey().getKey().equals(ArmorTrimSpec.PATTERN.toLowerCase(java.util.Locale.ROOT))) {
+                return piece + " trim is not " + wanted + "/flow";
+            }
+            List<String> thorns = NullEquipmentManager.validateArmor(item);
+            if (!thorns.isEmpty()) {
+                return thorns.get(0);
+            }
+        }
+        ItemStack hand = equipment.get(Equipment.EquipmentSlot.HAND);
+        String wantedHand = WeaponPolicy.forRank(rank).mainHand().material();
+        if (hand == null || hand.getType() != Material.valueOf(wantedHand)) {
+            return "weapon is not " + wantedHand;
+        }
+        return null;
     }
 }

@@ -28,13 +28,40 @@ class ArmorAndEnchantmentTest {
     }
 
     @Test
-    void commanderAndApexUseQuartzOnlyOnChestplate() {
-        for (NullRank rank : new NullRank[] {NullRank.COMMANDER, NullRank.APEX}) {
-            Map<ArmorTrimSpec.Slot, String> m = ArmorTrimSpec.forRank(rank);
-            assertEquals("QUARTZ", m.get(ArmorTrimSpec.Slot.CHESTPLATE), rank.name());
-            assertEquals("NETHERITE", m.get(ArmorTrimSpec.Slot.HELMET), rank.name());
-            assertEquals("NETHERITE", m.get(ArmorTrimSpec.Slot.LEGGINGS), rank.name());
-            assertEquals("NETHERITE", m.get(ArmorTrimSpec.Slot.BOOTS), rank.name());
+    void commanderUsesAmethystOnHelmetAndChestplateOnly() {
+        Map<ArmorTrimSpec.Slot, String> m = ArmorTrimSpec.forRank(NullRank.COMMANDER);
+        assertEquals("AMETHYST", m.get(ArmorTrimSpec.Slot.HELMET));
+        assertEquals("AMETHYST", m.get(ArmorTrimSpec.Slot.CHESTPLATE));
+        assertEquals("NETHERITE", m.get(ArmorTrimSpec.Slot.LEGGINGS));
+        assertEquals("NETHERITE", m.get(ArmorTrimSpec.Slot.BOOTS));
+    }
+
+    @Test
+    void apexUsesTheApexTrimOnEveryPiece() {
+        Map<ArmorTrimSpec.Slot, String> m = ArmorTrimSpec.forRank(NullRank.APEX);
+        for (ArmorTrimSpec.Slot slot : ArmorTrimSpec.Slot.values()) {
+            assertEquals("QUARTZ", m.get(slot), slot.name());
+        }
+    }
+
+    @Test
+    void configuredAccentsReplaceTheDefaults() {
+        Map<ArmorTrimSpec.Slot, String> general = ArmorTrimSpec.forRank(NullRank.GENERAL, "EMERALD", "AMETHYST", "QUARTZ");
+        assertEquals("EMERALD", general.get(ArmorTrimSpec.Slot.CHESTPLATE));
+        Map<ArmorTrimSpec.Slot, String> apex = ArmorTrimSpec.forRank(NullRank.APEX, "REDSTONE", "AMETHYST", "EMERALD");
+        assertEquals("EMERALD", apex.get(ArmorTrimSpec.Slot.HELMET));
+    }
+
+    @Test
+    void everyRankHasADistinctVisualProfile() {
+        List<Map<ArmorTrimSpec.Slot, String>> profiles = new ArrayList<>();
+        for (NullRank rank : NullRank.values()) {
+            profiles.add(ArmorTrimSpec.forRank(rank));
+        }
+        for (int i = 0; i < profiles.size(); i++) {
+            for (int j = i + 1; j < profiles.size(); j++) {
+                assertNotEquals(profiles.get(i), profiles.get(j), NullRank.values()[i] + " vs " + NullRank.values()[j]);
+            }
         }
     }
 

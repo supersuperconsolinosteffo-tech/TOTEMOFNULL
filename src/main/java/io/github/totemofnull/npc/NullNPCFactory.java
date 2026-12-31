@@ -38,9 +38,8 @@ public final class NullNPCFactory {
         npc.setProtected(false);
         // NULL units never carry a Sentinel trait: Sentinel would compete with UnitNavigator and CombatManager.
         sentinel.disableAutonomy(npc);
-        if (!skins.applyBlackSkin(npc)) {
-            log.warning("NULL unit " + username + " has no configured black skin; it uses the default skin until skins.texture/skins.signature are set.");
-        }
+        // A rank without a valid skin keeps the armour-only fallback; the startup report names it.
+        skins.applyFor(npc, rank);
         equipment.apply(npc, rank, leaderProfile);
         if (!npc.spawn(location)) {
             npc.destroy();

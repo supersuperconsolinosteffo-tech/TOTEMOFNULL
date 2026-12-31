@@ -32,11 +32,12 @@ SERVER_CONSTRUCTION="$ROOT/server-construction"
 SERVER_LIFECYCLE_COMBAT="$ROOT/server-lifecycle-combat"
 SERVER_LIFECYCLE_REASSIGN="$ROOT/server-lifecycle-reassign"
 SERVER_RESTART="$ROOT/server-restart"
+SERVER_FORMATION="$ROOT/server-formation"
 PHASE_TIMEOUT="${PHASE_TIMEOUT:-300}"
 LIVE_TIMEOUT="${LIVE_TIMEOUT:-480}"
 RESULTS="$ROOT/functional-results.txt"
 SUMMARY="$ROOT/functional-summary.txt"
-PHASES="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15"
+PHASES="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16"
 CONFIG_MAIN="$SERVER_MAIN/plugins/TotemOfNull/config.yml"
 FAILED=0
 
@@ -54,12 +55,13 @@ phase_dir() {
     12) echo "$SERVER_LIFECYCLE_COMBAT" ;;
     13) echo "$SERVER_LIFECYCLE_REASSIGN" ;;
     14|15) echo "$SERVER_RESTART" ;;
+    16) echo "$SERVER_FORMATION" ;;
     *) echo "$SERVER_MAIN" ;;
   esac
 }
 
 # Phases that run a real client.
-needs_client() { case "$1" in 5|6|7|8|9|10|11|12|13|14|15) return 0 ;; *) return 1 ;; esac; }
+needs_client() { case "$1" in 5|6|7|8|9|10|11|12|13|14|15|16) return 0 ;; *) return 1 ;; esac; }
 
 # Phase 8 leaders: one real client process per leader, each with its own control directory.
 MULTI_LEADERS="FtLeaderA FtLeaderB FtLeaderC"
@@ -189,6 +191,13 @@ run_phase() {
     # Restart of phase 14's directory: the saved army, session and progress must be restored from disk.
     timeout="$LIVE_TIMEOUT"
     [ -f "$dir/plugins/TotemOfNullFunctionalTest/restart-state.txt" ] || fail "phase 15: no restart state written by phase 14 in $dir"
+  fi
+  if [ "$n" = "16" ]; then
+    # Fresh directory for the visual identity and formation run. Natural hostile spawns are disabled as in phase 6;
+    # the harness creates its own zombies. The default configuration is used (ACTIVATION_ONLY, no skin).
+    prepare_server "$SERVER_FORMATION"
+    printf 'spawn-monsters=false\n' >> "$SERVER_FORMATION/server.properties"
+    timeout="$LIVE_TIMEOUT"
   fi
   if [ "$n" = "7" ]; then
     timeout="$LIVE_TIMEOUT"

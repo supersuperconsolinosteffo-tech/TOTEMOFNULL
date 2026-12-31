@@ -1,11 +1,14 @@
 package io.github.totemofnull.config;
 
+import io.github.totemofnull.npc.NullRank;
 import io.github.totemofnull.totem.VoidLinkMode;
 import org.bukkit.configuration.file.FileConfiguration;
 
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -16,7 +19,11 @@ import java.util.Set;
  */
 public final class PluginSettings {
 
-    private static final Set<String> TRIM_MATERIALS = Set.of("NETHERITE", "REDSTONE", "QUARTZ", "EMERALD");
+    private static final Set<String> TRIM_MATERIALS = Set.of("NETHERITE", "REDSTONE", "QUARTZ", "EMERALD", "AMETHYST");
+
+    /** One rank-specific skin: a signed texture and its signature. Both are validated by the skin manager. */
+    public record SkinEntry(String texture, String signature) {
+    }
 
     public final boolean debug;
     public final int maxArmySize;
@@ -35,6 +42,13 @@ public final class PluginSettings {
 
     public final String skinTexture;
     public final String skinSignature;
+    /** Rank-specific skins from skins.ranks.<RANK>. A rank without an entry uses the default skin. */
+    public final Map<NullRank, SkinEntry> rankSkins;
+
+    public final String formationType;
+    public final double formationSpacing;
+    public final int formationRowWidth;
+    public final int formationUpdateTicks;
 
     public final boolean apexEnabled;
     public final int apexLength;
@@ -109,6 +123,26 @@ public final class PluginSettings {
 
         this.skinTexture = c.getString("skins.texture", "");
         this.skinSignature = c.getString("skins.signature", "");
+        Map<NullRank, SkinEntry> ranks = new EnumMap<>(NullRank.class);
+        for (NullRank rank : NullRank.values()) {
+            String base = "skins.ranks." + rank.name();
+            String texture = c.getString(base + ".texture", "").trim();
+            String signature = c.getString(base + ".signature", "").trim();
+            if (!texture.isEmpty() || !signature.isEmpty()) {
+                ranks.put(rank, new SkinEntry(texture, signature));
+            }
+        }
+        this.rankSkins = Map.copyOf(ranks);
+
+        String formation = c.getString("formation.type", "ROWS").toUpperCase(Locale.ROOT);
+        if (!Set.of("ROWS", "RING").contains(formation)) {
+            errors.add("formation.type must be ROWS or RING; using ROWS.");
+            formation = "ROWS";
+        }
+        this.formationType = formation;
+        this.formationSpacing = clampDouble(c, "formation.spacing", 1.5, 1.0, 4.0, errors);
+        this.formationRowWidth = clampInt(c, "formation.row-width", 5, 1, 10, errors);
+        this.formationUpdateTicks = clampInt(c, "formation.update-interval-ticks", 10, 5, 40, errors);
 
         this.apexEnabled = c.getBoolean("naming.apex.enabled", true);
         int len = c.getInt("naming.apex.length", 9);
@@ -119,7 +153,7 @@ public final class PluginSettings {
         this.apexLength = len;
 
         this.generalChestplateTrim = trim(c, "armor.general-chestplate-trim", "REDSTONE", errors);
-        this.commanderChestplateTrim = trim(c, "armor.commander-chestplate-trim", "QUARTZ", errors);
+        this.commanderChestplateTrim = trim(c, "armor.commander-chestplate-trim", "AMETHYST", errors);
         this.apexChestplateTrim = trim(c, "armor.apex-chestplate-trim", "QUARTZ", errors);
         this.leaderProfileEnabled = c.getBoolean("armor.leader-profile.enabled", false);
         this.leaderProfileTrim = trim(c, "armor.leader-profile.trim-material", "EMERALD", errors);

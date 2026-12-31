@@ -6,6 +6,7 @@ import io.github.totemofnull.npc.NullNPCFactory;
 import io.github.totemofnull.npc.NullNameGenerator;
 import io.github.totemofnull.npc.NullPromotionManager;
 import io.github.totemofnull.npc.NullRank;
+import io.github.totemofnull.npc.NullSkinManager;
 import net.citizensnpcs.api.CitizensAPI;
 import net.citizensnpcs.api.npc.NPC;
 import net.citizensnpcs.api.npc.NPCRegistry;
@@ -32,7 +33,6 @@ import java.util.logging.Logger;
 public final class ArmyManager {
 
     /** Ticks between movement passes. Movement is the owner of FOLLOW, GUARD and REGROUP navigation. */
-    static final int MOVEMENT_TICK_INTERVAL = 10;
     /** A follower is arrived when it is this close to its ring spot; it then stops and holds. */
     static final double FOLLOW_ARRIVAL = 2.0;
     static final double REGROUP_ARRIVAL = 2.5;
@@ -53,12 +53,12 @@ public final class ArmyManager {
     private final List<Consumer<Bot>> botSpawnedHooks = new ArrayList<>();
 
     public ArmyManager(PluginSettings settings, NullNPCFactory npcFactory, NullEquipmentManager equipment,
-                       Logger log) {
+                       NullSkinManager skins, Logger log) {
         this.settings = settings;
         this.npcFactory = npcFactory;
         this.equipment = equipment;
         this.names = new NullNameGenerator(new Random(), settings.apexLength);
-        this.promotion = new NullPromotionManager(names, equipment, settings.apexEnabled);
+        this.promotion = new NullPromotionManager(names, equipment, skins, settings.apexEnabled);
         this.log = log;
         this.navigator = new UnitNavigator(log);
     }
@@ -126,10 +126,11 @@ public final class ArmyManager {
             throw new IllegalArgumentException("Army limit reached: " + army.size() + "/" + settings.maxArmySize);
         }
         List<Bot> created = new ArrayList<>();
+        int finalSize = army.size() + count;
         try {
             for (int i = 0; i < count; i++) {
                 int index = army.size();
-                Location spot = ringPosition(leader.getLocation(), index, count, settings.followDistance);
+                Location spot = slotLocation(leader.getLocation(), index, finalSize, 0);
                 String username = names.generateUnique(rank, registry.takenUsernames());
                 boolean leaderProfile = settings.leaderProfileEnabled && index == 0;
                 NPC npc = npcFactory.create(username, rank, leaderProfile, spot);
@@ -179,6 +180,8 @@ public final class ArmyManager {
     public void regroup(Army army) {
         army.setTarget(null);
         for (Bot bot : army.bots()) {
+            // The old formation goal is obsolete. The unit gets a new path to its rebuilt slot at the next pass.
+            navigator.releaseOwnedBy(bot.id(), npc(bot), MovementPolicy.Owner.MOVEMENT);
             if (bot.state() == BotState.COMBAT) {
                 bot.redirectAfterCombat(BotState.REGROUP);
             } else if (bot.state() != BotState.REGROUP && bot.state().isActive()) {
@@ -226,7 +229,7 @@ public final class ArmyManager {
     }
 
     /**
-     * Movement owner for FOLLOW, GUARD and REGROUP units. Called every {@link #MOVEMENT_TICK_INTERVAL} ticks.
+     * Movement owner for FOLLOW, GUARD and REGROUP units. Called every {@code formation.update-interval-ticks} ticks.
      * COMBAT and BUILD navigation belongs to their own controllers and is not touched here. PASSIVE units and units
      * whose leader is offline hold position: their movement path is released.
      */
@@ -263,24 +266,21 @@ public final class ArmyManager {
         }
         boolean regroup = bot.state() == BotState.REGROUP;
         boolean guard = !regroup && bot.state() == BotState.GUARD;
-        Location anchor;
-        double radius;
+        double arrival = regroup ? REGROUP_ARRIVAL : FOLLOW_ARRIVAL;
+        // Every unit has its own slot. A retry keeps that slot and moves it further out, so two units never aim at one
+        // spot. The slot is recalculated each pass; UnitNavigator re-paths only when the goal has moved far enough.
+        IntFunction<Location> goal;
         if (guard) {
             Location guardAnchor = usableGuardPoint(army);
             // An invalid or unloaded guard point falls back to the leader, so the units still follow a known position.
-            anchor = guardAnchor != null ? guardAnchor : leader.getLocation();
-            radius = Math.min(GUARD_SPACING, settings.guardRadius * 0.5);
+            Location anchor = guardAnchor != null ? guardAnchor : leader.getLocation();
+            goal = attempt -> guardSlot(anchor, index, count, PathSegments.retryRadius(0, attempt));
         } else {
-            anchor = leader.getLocation();
-            radius = settings.followDistance;
+            Location anchor = leader.getLocation();
+            goal = attempt -> slotLocation(anchor, index, count, PathSegments.retryRadius(0, attempt));
         }
-        double arrival = regroup ? REGROUP_ARRIVAL : FOLLOW_ARRIVAL;
-        // A retry keeps the unit on its own ring slot and widens the ring. Moving onto a neighbour's slot would stack
-        // two units on one spot once the neighbour arrived there.
-        IntFunction<Location> goal = attempt -> ringPosition(anchor, index, count,
-                PathSegments.retryRadius(radius, attempt));
         UnitNavigator.Outcome outcome = navigator.drive(bot, npc, MovementPolicy.Owner.MOVEMENT, goal, arrival,
-                MOVEMENT_TICK_INTERVAL);
+                settings.formationUpdateTicks);
         if (regroup && outcome == UnitNavigator.Outcome.ARRIVED) {
             bot.transitionTo(bot.mode());
         }
@@ -313,6 +313,29 @@ public final class ArmyManager {
             i++;
         }
         return 0;
+    }
+
+    /**
+     * FOLLOW or REGROUP slot of one unit. ROWS places units in rows behind the anchor, oriented to its yaw; RING uses
+     * the previous single ring. {@code extra} widens the slot for a retry.
+     */
+    Location slotLocation(Location anchor, int index, int count, double extra) {
+        if (!"ROWS".equals(settings.formationType)) {
+            return ringPosition(anchor, index, count, settings.followDistance + extra);
+        }
+        double[] p = FormationLayout.follow(anchor.getX(), anchor.getZ(), anchor.getYaw(), index, count,
+                settings.followDistance, settings.formationSpacing, settings.formationRowWidth, extra);
+        return new Location(anchor.getWorld(), p[0], anchor.getY(), p[1], anchor.getYaw(), 0f);
+    }
+
+    /** GUARD slot of one unit around the guard point. Slots stay inside 80% of the guard radius. */
+    Location guardSlot(Location anchor, int index, int count, double extra) {
+        if (!"ROWS".equals(settings.formationType)) {
+            return ringPosition(anchor, index, count, Math.min(GUARD_SPACING, settings.guardRadius * 0.5) + extra);
+        }
+        double[] p = FormationLayout.guard(anchor.getX(), anchor.getZ(), index, count, settings.formationSpacing,
+                settings.formationRowWidth, settings.guardRadius * 0.8, extra);
+        return new Location(anchor.getWorld(), p[0], anchor.getY(), p[1], anchor.getYaw(), 0f);
     }
 
     /** Evenly spaced ring positions around an anchor. */
