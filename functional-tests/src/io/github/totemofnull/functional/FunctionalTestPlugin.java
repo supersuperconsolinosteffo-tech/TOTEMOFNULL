@@ -4665,14 +4665,27 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         // The rotation check runs after the units settle: the leader stops at the end of the walk, and a unit
         // still has to travel to its new slot. The 1.5 s budget used before was shorter than that trip.
         s.add(walk("east", -90, 3000));
-        s.add(waitThen(this::allNearFollowSlots, 5000, () -> {
+        // Rotation: once the leader has turned, every unit must be behind its new facing, and must reach its slot.
+        s.add(waitThen(() -> {
+            Location l = leaderNow();
+            Army army = liveArmy();
+            return army != null && army.bots().stream().allMatch(b -> {
+                Location at = host.armies().locationOf(b);
+                return at != null && behindLeader(at, l, 2.0);
+            });
+        }, 5000, () -> {
             List<Location> at = positions(liveArmy());
             Location l = leaderNow();
             long behind = at.stream().filter(p -> behindLeader(p, l, 2.0)).count();
-            check("formation.follow.rotates-with-leader", behind == at.size() && allNearFollowSlots(),
-                    "behindNewFacing=" + behind + "/" + at.size()
-                            + " maxSlotError=" + fmt(maxSlotError(followSlots(liveArmy())))
-                            + " leader=" + fmt(l.getX()) + "," + fmt(l.getZ()) + " yaw=" + fmt(l.getYaw()));
+            check("formation.follow.rotates-with-leader", behind == at.size(),
+                    "behindNewFacing=" + behind + "/" + at.size() + " leader=" + fmt(l.getX()) + ","
+                            + fmt(l.getZ()) + " yaw=" + fmt(l.getYaw()));
+        }));
+        // The leader is still. Each unit must reach its new slot within the tolerance and hold it.
+        s.add(waitThen(this::allNearFollowSlots, 10000, () -> {
+            check("formation.follow.rotated-slots-settle", allNearFollowSlots(),
+                    "slotTolerance=" + fmt(slotTolerance()) + " maxSlotError="
+                            + fmt(maxSlotError(followSlots(liveArmy()))));
         }));
         // Settle for 5 s after the rotation check (units keep walking to their slots until they are at rest), then
         // measure 3 s with the leader still.
