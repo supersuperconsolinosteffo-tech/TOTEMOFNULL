@@ -89,3 +89,9 @@ scripts/                               dependency fetch, smoke test, functional 
 The four regressions reported on `6b8bc01` pass on `b6944ea` (CI `52349726737`: functional 222 PASS, 0 FAIL, 3 NOT_TESTED; unit 124/124). The cause of the main failures was not the army code. The functional world spawned natural slimes that killed the scenario leader, so the army lost its leader position. The harness now cancels natural hostile spawns on the functional server. Details, evidence and open items are in `IMPLEMENTATION_REPORT.md` under "Architectural regression investigation".
 
 Harness logs now record leader damage, teleports, respawns and hostile spawns, with ticks and causes. A timed-out wait is a recorded FAIL.
+
+## Navigation audit (current status)
+
+Status: the navigation retry audit is done and one defect is fixed (a unit already at a failed path's goal now recovers at once, and an unloadable goal no longer uses up retry time). The unit suite passes 137 of 137 (CI `52949004647`). Several live retry scenarios are **not** tested yet: a failed attempt by an army unit through `UnitNavigator`, a moving destination under the retry rule, NPC removal with retry state pending, chunk unload during a retry, and cycle-by-cycle measurements. The three-army restart (`void-link.restart-with-three-armies`) is NOT_TESTED: it needs the Phase 8 runner split into save and restore phases. Details, root causes and the measured evidence are in `IMPLEMENTATION_REPORT.md`, section "Navigation audit and regression closure".
+
+The PASSIVE walking-window hold bound (0.75 blocks) now excludes only intervals in which the leader is within 1.0 block of a unit. Every other movement is measured. The 0.75 bound and the stationary-leader check are unchanged.

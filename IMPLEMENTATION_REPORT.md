@@ -235,3 +235,174 @@ So the repeatability result is 4 of 5 passing, not 5 of 5. Unit tests were 124/1
 4. Ownership refactor between `ArmyManager`, `CombatManager` and `UnitNavigator` as described in the milestone brief: not done. The behaviour is green, but no responsibility boundary was changed.
 5. PASSIVE hold intermittently at the 0.75 edge (sample 5: 0.81 with no navigation owner). Cause not proven. Needs a trace of the first ticks after `/null passive`.
 6. README and this report were updated only for this investigation; the earlier milestone is not marked complete.
+
+## Navigation audit and regression closure (current milestone)
+
+Status: **not complete.** The retry lifecycle is audited and one defect is fixed. Live evidence for several retry scenarios was not obtained in this milestone and is listed as NOT_TESTED. The three-army restart is not tested. This section states what was measured and what was not.
+
+### Baseline
+
+- Expected baseline `58bb3c0`. The local branch ref had been reset to `main` (`7c4bcc1`), while `origin/arena/a2bb87de-totemofnull` was at `58bb3c0`. The working tree was byte-identical to the `58bb3c0` tree (`diff -rq` empty).
+- Reconciled non-destructively: a tar backup of the working tree was written to `/tmp`, then `git reset --mixed origin/arena/a2bb87de-totemofnull` moved the ref only. No file changed.
+
+### Retry lifecycle audit
+
+Each question is answered from the code, then from the unit tests or live evidence named in the table.
+
+| Question | Answer (code path) | Evidence |
+|---|---|---|
+| What starts a retry window? | A navigator `FAILED` outcome: `PathProgress` reports `FAILED` after more than `MAX_FAILURES` (3) stalls. A stall is 60 ticks without progress, or a navigator that stops before arrival after 20 grace ticks. `FailedPathState.fail(goal)` records the goal. | `PathProgressTest` (existing) |
+| What counts as a failed attempt? | One stall (`RETRY`). The fourth stall fails the sequence. A stall is counted when the NPC is not moving and is not getting closer. | Code reading; `PathProgressTest` (existing) |
+| Why 200 ticks? | A backstop so a stationary goal is tried again after a failure. It was added in `6b8bc01`. No measurement chose the value. It is kept unchanged. | Not measured; retained as a limitation |
+| Does the attempt counter reset? | Yes. A re-arm calls `PathProgress.reset()`, so the failure count returns to zero and the ring slot returns to the unit's own slot 0. | `FailedPathStateTest` (cycle tests) |
+| Can it restart an impossible path forever? | Yes. Each cycle is about four stall windows of 60 ticks plus the 200-tick hold, so roughly 440 ticks per cycle, with no escalation. The number of completed cycles is now counted (`FailedPathState.rearms()`, shown by `describe()`), so a persistent failure is observable. The frequency is unchanged. | `repeatedFailureCyclesAreCountedAcrossWindows` (unit). Live cycle count not measured. |
+| Can it conceal a persistent failure? | Yes, partly. The unit holds between cycles and the failure is logged only at FINE level. The count from `describe()` is the only visible signal, and it is only read by diagnostics. | Limitation, not fixed |
+| Moving target? | A goal that moves more than 3.0 blocks from where it failed re-arms at once. A COMBAT target is followed by Citizens itself (`setTarget(entity)`), so no coordinate goal is retried. | `movingGoalRearmsBeforeTheIntervalWhenItMovesFarEnough`; combat by code reading |
+| Does a changed destination invalidate history? | A goal change above 3.0 blocks re-arms. A smaller change keeps the history on purpose, so a ring step does not reset the window. | `changedGoalIsComparedWithTheGoalThatFailed`, `smallGoalMovementHoldsAndKeepsAccruingTime` |
+| Do ownership changes invalidate the previous attempt? | Yes. `assignmentFor` replaces the assignment when the owner differs, which drops the failure state. `setMode`, `destroyArmy`, `removeDeadBot`, `releaseAllNavigation` and the COMBAT `disengage` call `release`. | `ownershipHandoverClearsFailureHistory`, `newAssignmentStartsWithNoFailureHistory` (state level). Navigator-level behaviour: code reading only |
+| Do retries continue while another owner holds navigation? | No. `drive` returns `REFUSED` before any retry state is read, and `tickMovement` drives only MOVEMENT-owned units. | `retryIsGatedByTheOwnerOfTheCurrentActivity` (`MovementPolicy`) |
+| Does cleanup always release retry state? | Every removal path calls `release`. One gap: a unit removed outside the plugin keeps its map entry until the next movement pass. `moveBot` releases it on that pass (`npc == null`). | Code reading; limitation |
+
+**COMBAT failure state is not persisted.** `UnitNavigator.driveEntity` records a failure with `failedPath.fail`, and returns `FAILED`. `CombatManager.strike` then calls `disengage`, which calls `release`, which drops the assignment. The check `if (a.failedPath.failed()) return FAILED` in `driveEntity` therefore never runs on a later pass. It is harmless. It is kept, and this is documented rather than removed, because removing it would change the combat contract without a live test.
+
+**Ring-slot drift.** The goal compared in `FailedPathState` is the goal for the attempt that failed. The next pass computes the goal for the new failure count, which can be one ring step (`RETRY_RADIUS_STEP`, 1.0 block) away. That is below the 3.0-block threshold, so it does not cause a spurious re-arm. It is documented, not changed.
+
+### Retry changes made
+
+1. **Recovery at the goal.** A failed unit already within arrival of its goal now recovers at once (`Verdict.RECOVERED`, outcome `ARRIVED`). Before, it held `FAILED` for up to 200 ticks while already at the goal.
+2. **Unusable goals accrue nothing.** The goal is now validated (exists, same world, chunk loaded) before the failed-path check. Before, an unloaded goal chunk still advanced the 200-tick wait, so a retry could be spent with no attempt. A goal in another world is now cancelled, not only skipped.
+3. **Cycle counter.** `FailedPathState.rearms()` counts re-arms per assignment and is shown by `describe()`. It does not change any rule.
+
+No timeout, threshold or retry frequency was changed. `REARM_TICKS` stays at 200, and `REARM_DISTANCE` stays at 3.0.
+
+### Retry unit tests
+
+Unit suite: **137 of 137 pass** (CI `52949004647`, commit `6902917`, tree `f403fd0`; was 124 before this milestone). The 13 tests in `FailedPathStateTest` cover the twelve required cases. Each asserts a state transition or a counter.
+
+| Required case | Test |
+|---|---|
+| 1. Stationary valid goal | `stationaryGoalHoldsUntilTheIntervalThenRearms` |
+| 2. Moving goal | `movingGoalRearmsBeforeTheIntervalWhenItMovesFarEnough`, `smallGoalMovementHoldsAndKeepsAccruingTime` |
+| 3. Changed goal after failure | `changedGoalIsComparedWithTheGoalThatFailed` |
+| 4. Invalid or unreachable goal | `invalidGoalAccruesNothingAndNeverRearms` |
+| 5. Combat takes ownership | `ownershipHandoverClearsFailureHistory` (state level; navigator swap is code reading) |
+| 6. Combat releases ownership | `newAssignmentStartsWithNoFailureHistory` (state level) |
+| 7. NPC removal | `removalClearsTheStateAndAbandonsTheRetry` (state level) |
+| 8. Chunk unavailable | `unloadedChunkAccruesNothingWhileTheGoalIsUnknown` (state level; the navigator branch is code reading) |
+| 9. Recovery after failure | `recoveryAtGoalClearsTheStateWithoutAnAttempt` |
+| 10. Repeated failures | `repeatedFailureCyclesAreCountedAcrossWindows` |
+| 11. Cleanup | `cleanupResetsThePerFailureStateButKeepsTheDiagnosticCount` |
+| 12. No retry while another owner holds navigation | `retryIsGatedByTheOwnerOfTheCurrentActivity` |
+
+### Retry live evidence: what was and was not obtained
+
+Live checks that exist on the pinned Citizens b4200 runtime, from CI `52949004647` (commit `f403fd0`):
+
+- `navigation.guarded.failed-path-ends` PASS: a probe NPC (`stuckAction(null)`) sent into a sealed box ends 3.30 from its destination, outside the box, with `navigating=false`.
+- `navigation.guarded.recovers-after-failure` PASS: the same probe, retargeted outside the box, ends 2.45 from its new target.
+- `navigation.guarded.no-teleport-to-destination` and `no-teleport-unrelated` PASS: no teleport.
+- `navigation.far-target.guarded-no-teleport` PASS: target 120.00 blocks away; the guarded probe ended 122.25 from it, `navigating=false`, not teleported.
+- `navigation.stuck-action.persists-across-retarget` PASS: the default stuck action read `null` for both probe and control after three retargets.
+
+These probes are Citizens NPCs without an army, so they do not exercise `UnitNavigator`'s retry state. They show the navigator's no-teleport setting and the Citizens navigation behaviour, not the retry rules.
+
+**Not obtained in this milestone (NOT_TESTED):**
+
+- A genuine failed attempt by an army unit through `UnitNavigator`, with the retry counters read back. The probe does not run through the navigator.
+- A later reachable destination for an army unit after such a failure.
+- A moving destination under the retry rule. The FOLLOW checks cover movement with a moving leader, not the 3.0-block re-arm rule.
+- Combat interruption followed by retry recovery. `behaviour.combat.follow-resumes-after-combat` covers the combat resume path, not retry state.
+- NPC removal while retry state exists.
+- Chunk unload and reload while a retry is pending.
+- Repeated failure cycles measured with tick, count and position per cycle.
+
+Each of these needs a harness scenario that creates an army unit with a deliberately unreachable goal, which the current harness does not do. None was attempted here, so none is claimed.
+
+### PASSIVE contact measurement
+
+The walking-window bound was checked for exactly the loophole the review named. The earlier rule removed a whole unit from the bound when the unit was in contact with the leader at its first displacement. Movement that began after the contact, with the leader gone, was hidden.
+
+The rule is now per segment:
+
+- The leader is in contact with a unit when it is within **1.0 block** of that unit.
+- Movement that happens while in contact is excluded. This is the only excluded movement.
+- Each non-contact segment, from where it began to where it ended, is measured against the unchanged **0.75-block** bound. The final observation closes the open segment at the check instant.
+- Every unit that was ever in contact is listed in the check text with its contact count and largest non-contact segment (`traces=[...]`).
+- The stationary-leader window keeps the full bound, because no leader contact is possible there.
+
+Limits of this rule:
+
+- Contact is judged by distance at sampled ticks (every 2 ticks). A brief contact between samples is not seen.
+- A unit pushed out of contact keeps any momentum it has after the leader leaves, and that movement is counted.
+- Excluded movement is not bounded. The contact interval is reported, not measured.
+
+### Historical PASSIVE and REGROUP anomalies
+
+From the check-run output of every functional check run on the branch (commits `397312d` to `58bb3c0` that have one):
+
+| Anomaly | Run and commit | What was recorded | Confidence |
+|---|---|---|---|
+| PASSIVE hold 2.05 and REGROUP 7.35 PASSIVE=false | `52336335751` / `889113d` | Aggregate values only: `maxUnitDisplacement=2.05`, `maxDistanceToLeader=7.35 PASSIVE=false`. No unit, position, event or leader trace. | **Unexplained.** The record does not support a cause. These are not explained here. |
+| PASSIVE hold 0.81 | `52352782107` / `599c662` (sample 5 of the earlier series) | `maxUnitDisplacement=0.81 leaderMoved=11.01`, one unit at 0.81, three at 0.00. Recorded before the sampler existed. | Same geometry as the next row. Contact is plausible but **not proven**. |
+| PASSIVE hold 0.81 | `492d05b` / tree `b06cea3` | `maxUnitDisplacement=0.81 leaderMoved=11.01`, one unit at 0.81. Event `t=26 unit2 disp=0.45 leaderDist=0.37 speed=0.13 state=PASSIVE nav=none`. | **Physical contact is the best-supported explanation.** The unit had no navigation owner and the leader passed within 0.37 blocks. One onset record only. |
+| Hold passes after this | `84acdff`-`58bb3c0` (tree `a27cbe9`) | 0.00 in every stationary window; walking-window maxima 0.00 to 0.03 with one contacted unit. | Consistent with contact being the cause. Not a proof. |
+
+The two 0.81 failures have the same leader path (`leaderMoved=11.01`) and the same unit magnitude. A deterministic cause tied to the leader's route is therefore more likely than random noise. The contact explanation was not verified for `599c662`, which had no recorder.
+
+Other behaviour failures in that history (`6aecaa6`, `25363a1`, `e14751d`, `c69b85f`, `888b6ea`, `9d811c4`, `6b8bc01`, `b251707`, `6d4d7e4`, `7f419df`, `889113d`, `71d1c6d`, `413fb53`, `71fedab`, `c5b9346`, `895b702`) occurred before `0637289`, while the natural-spawn and combat regressions were being fixed. Since `0637289`, the only recurring failures are the two PASSIVE 0.81 rows above.
+
+### Citizens b4200 stuck-action finding
+
+- The master-branch `CitizensNavigator` default is `TeleportStuckAction`, which teleports an NPC to its target when a navigation is cancelled as stuck.
+- On the pinned runtime (Citizens `2.0.42-SNAPSHOT (build 4200)`), the live read of the default stuck action after three retargets was **`null` for both the guarded probe and the control** (`navigation.stuck-action.persists-across-retarget`).
+- No teleport was observed in the sealed-box or far-target probes.
+- So the master-branch default is not the b4200 default. The navigator still clears the stuck action on every command, which is defence in depth. The comment in `UnitNavigator` says so.
+- The stuck cancellation itself was not triggered live. The probes did not reach the STUCK state, so "no teleport on STUCK" is not verified.
+
+### Sentinel fallback verification
+
+Runtime artifacts, from the `runtime.*.loaded-jar` checks in CI `52949004647`:
+
+| Component | Pinned | Loaded | File | SHA-256 | Matches recorded provenance |
+|---|---|---|---|---|---|
+| Citizens | 2.0.42 | `2.0.42-SNAPSHOT (build 4200)` | `Citizens.jar` | `bd63339249ed80d1326d147fa0ed0dc8d61f139ccb9b7134971147a4a0d23778` | Yes, exact |
+| Sentinel | 2.9.4 | `2.9.4-SNAPSHOT (build 534)` | `Sentinel.jar` | `099475de04efba14d3393dabd4c80a23fe4aa7487ad62cd3c6eda3e8b8a223ef` | Yes, exact |
+
+Fallback checks, all PASS in CI `52949004647`:
+
+- `sentinel.autonomy.trait-absent` (new NULL NPC has no `SentinelTrait`).
+- `restart.npc.no-sentinel-trait.*` (four restored NULL NPCs, one per rank, have no `SentinelTrait` after the phase 2 restart). New this milestone.
+- `sentinel.autonomy.no-decisions` (no Sentinel decision for the probe NPC during a hostile hit).
+- `sentinel.autonomy.hit-applied` (the zombie hit landed, delta 0.36).
+
+Not verified live: the removal of a stale trait. `SentinelBridge.disableAutonomy` removes a trait when present, and it is called at creation and restore. No check adds a trait and then confirms its removal, so this stays NOT_TESTED. No trait-based integration was reintroduced.
+
+### Phase 8 and the three-army restart
+
+- `void-link.restart-with-three-armies` remains **NOT_TESTED**.
+- Why CI cannot exercise it: Phase 8 is one server session with three connected leaders. The restart checks are separate phases, and each phase starts a new server (`scripts/functional-test.sh`). A three-army restart needs Phase 8 to be split into a save phase and a restore phase, with the three clients reconnected after the restart, and the harness must restore three armies with their leader ownership. The runner does not do this.
+- Required: a Phase 8a/8b split in `scripts/functional-test.sh` and `FunctionalTestPlugin`, three leader reconnects, and checks for one restored army per leader, no duplicated NPCs, correct ownership, a Void Link on one leader affecting only that army, and clean cleanup.
+- Phase 8 in CI `52949004647`: 34 PASS, 0 FAIL, and `void-link.restart-with-three-armies` NOT_TESTED. `void-link.other-leader-isolated` passes with `removedA=true removedB=true intactC=true`.
+
+### Classification of this milestone's items
+
+| Item | Status | Evidence |
+|---|---|---|
+| Retry audit: code paths and unit state | PASS (audit complete, one defect fixed) | Unit 137/137; code reading |
+| Retry live scenarios (failed attempt by an army unit, moving destination, combat interruption, NPC removal, chunk unload, repeated cycles) | NOT_TESTED | Harness scenario not built; see above |
+| PASSIVE contact measurement | PASS (rule corrected; loophole closed) | CI `52949004647`, `behaviour.passive.units-hold-position` PASS, `maxUnitDisplacement(non-contact segments)=0.03` |
+| Historical 2.05 and 7.35 | NOT_TESTED / unexplained | Record has no trace |
+| Historical 0.81 | PARTIAL: contact is the best-supported explanation for `492d05b`; not proven for `599c662` | Event record in `492d05b` only |
+| Citizens b4200 stuck action | PASS for the measured default (`null`); stuck cancellation itself not triggered | `navigation.stuck-action.persists-across-retarget` |
+| Sentinel detection, versions and hashes | PASS | `runtime.*.loaded-jar` (exact match) |
+| Sentinel: NULL NPCs have no trait (new and restored) | PASS | `sentinel.autonomy.trait-absent`, `restart.npc.no-sentinel-trait.*` |
+| Sentinel: stale trait removal | NOT_TESTED | No check creates a stale trait |
+| Phase 8 three-army isolation (no restart) | PASS | `void-link.other-leader-isolated` |
+| Phase 8 three-army restart | NOT_TESTED | Runner needs a Phase 8a/8b split; see above |
+| Skin, physical construction | NOT_TESTED (unchanged, out of scope) | `skin.black.applied`, `construction.physical.placement` |
+
+### Repeatability and final evidence
+
+The five consecutive samples on one frozen tree, and the final CI run on the exact pushed HEAD, are recorded in the table below after they complete. Every sample is reported, including failures.
+
+<!-- SAMPLE-TABLE -->
