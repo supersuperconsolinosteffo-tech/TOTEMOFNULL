@@ -48,8 +48,8 @@ class FormationPrecisionTest {
         UnitNavigator.Precision p = UnitNavigator.Precision.formation(FormationLayout.arrivalFor(2.5));
         assertEquals(0.95, p.arrival(), EPS);
         assertEquals(0.95, p.distanceMargin(), EPS);
-        assertEquals(0.5, p.pathMargin(), EPS);
-        assertTrue(p.pathMargin() <= p.arrival());
+        assertEquals(0.95, p.pathMargin(), EPS);
+        assertFalse(p.keepsNpcMargins());
         assertEquals(1.0, p.repath(), EPS);
     }
 
@@ -61,12 +61,11 @@ class FormationPrecisionTest {
     }
 
     @Test
-    void standardPrecisionReproducesThePreviousCitizensDefaults() {
+    void standardPrecisionKeepsTheNpcsOwnCitizensMargins() {
         UnitNavigator.Precision p = UnitNavigator.Precision.standard(2.5);
         assertEquals(2.5, p.arrival(), EPS);
         assertEquals(2.0, p.repath(), EPS);
-        assertEquals(1.0, p.pathMargin(), EPS);
-        assertEquals(2.0, p.distanceMargin(), EPS);
+        assertTrue(p.keepsNpcMargins());
     }
 
     @Test

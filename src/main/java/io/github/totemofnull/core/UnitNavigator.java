@@ -44,17 +44,8 @@ public final class UnitNavigator {
     /** A destination moves this far before a new path is issued, which limits path recalculation. */
     static final double REPATH_DISTANCE = 2.0;
 
-    /**
-     * Citizens' own stopping margins. The navigator stops moving toward its target once it is within
-     * {@code distanceMargin} of it, and the pathfinder aims for {@code pathDistanceMargin}. These are the Citizens
-     * defaults on b4200 (NavigatorParameters: distanceMargin 2, pathDistanceMargin 1).
-     */
-    static final double DEFAULT_DISTANCE_MARGIN = 2.0;
-    static final double DEFAULT_PATH_MARGIN = 1.0;
     /** Repath distance for formation slots: a slot that moved this far is re-targeted, at most once per update. */
     static final double FORMATION_REPATH = 1.0;
-    /** Pathfinder target for formation slots. Must not exceed the formation arrival radius. */
-    static final double FORMATION_PATH_MARGIN = 0.5;
 
     /**
      * Arrival, repath and Citizens margins for one owner's navigation. The values belong to the owner that issues the
@@ -62,28 +53,43 @@ public final class UnitNavigator {
      *
      * @param arrival        distance at which the unit counts as arrived
      * @param repath         a goal or destination that moved this far gets a new path
-     * @param pathMargin     Citizens pathfinder target distance
-     * @param distanceMargin Citizens distance at which the navigator stops moving toward the target
+     * @param pathMargin     Citizens pathfinder target distance, or NaN to keep the NPC's own value
+     * @param distanceMargin Citizens distance at which the navigator stops moving toward the target, or NaN to keep
+     *                       the NPC's own value
      */
     public record Precision(double arrival, double repath, double pathMargin, double distanceMargin) {
 
-        /** The tolerances every owner used before formation precision (arrival as given). */
+        /**
+         * The tolerances every owner used before formation precision. The Citizens margins of the NPC are left as they
+         * are (NaN), so these paths behave as they did before this class set any margins.
+         */
         public static Precision standard(double arrival) {
-            return new Precision(arrival, REPATH_DISTANCE, DEFAULT_PATH_MARGIN, DEFAULT_DISTANCE_MARGIN);
+            return new Precision(arrival, REPATH_DISTANCE, Double.NaN, Double.NaN);
         }
 
         /**
          * Tolerances for a formation slot. The arrival radius must be at most the value given by
-         * {@code FormationLayout.arrivalFor}; the Citizens margins are set to the same radius, so the navigator stops
-         * where this class considers the unit arrived.
+         * {@code FormationLayout.arrivalFor}. The Citizens margins equal the arrival radius, so a path ends where
+         * this class considers the unit arrived. A smaller pathfinder target made paths fail at crowded slots.
          */
         public static Precision formation(double arrival) {
-            return new Precision(arrival, FORMATION_REPATH, Math.min(FORMATION_PATH_MARGIN, arrival), arrival);
+            return new Precision(arrival, FORMATION_REPATH, arrival, arrival);
+        }
+
+        /** True when the Citizens margins are the NPC's own values. */
+        public boolean keepsNpcMargins() {
+            return Double.isNaN(distanceMargin);
         }
     }
 
     private final Logger log;
     private final Map<UUID, Assignment> assignments = new HashMap<>();
+    /**
+     * The Citizens margins each NPC had before this class first changed them, keyed by NPC id. Standard paths restore
+     * these values, so no owner inherits another owner's margins. One pair of doubles per NPC; not removed when a
+     * unit is released, because a later owner must still restore the original values.
+     */
+    private final Map<Integer, double[]> originalMargins = new HashMap<>();
 
     private static final class Assignment {
         final Owner owner;
@@ -214,8 +220,8 @@ public final class UnitNavigator {
             a.progress.reset();
             a.progress.issued();
             noTeleport(npc);
-            // Combat uses the Citizens defaults, whatever margins a formation owner set on this NPC before.
-            applyMargins(npc, DEFAULT_PATH_MARGIN, DEFAULT_DISTANCE_MARGIN);
+            // Combat uses the NPC's own margins, whatever a formation owner set on this NPC before.
+            applyMargins(npc, Precision.standard(REPATH_DISTANCE));
             npc.getNavigator().setTarget(target, false);
         }
         if (a.failedPath.failed()) {
@@ -334,7 +340,7 @@ public final class UnitNavigator {
 
     private void issue(NPC npc, Assignment a, Location aim, boolean fresh) {
         noTeleport(npc);
-        applyMargins(npc, a.precision.pathMargin(), a.precision.distanceMargin());
+        applyMargins(npc, a.precision);
         npc.getNavigator().setTarget(aim);
         a.destination = aim.clone();
         a.entity = null;
@@ -353,8 +359,15 @@ public final class UnitNavigator {
     }
 
     /** Sets the Citizens margins for the next path of this NPC. Called before every path the navigator issues. */
-    private static void applyMargins(NPC npc, double pathMargin, double distanceMargin) {
-        npc.getNavigator().getDefaultParameters().pathDistanceMargin(pathMargin).distanceMargin(distanceMargin);
+    private void applyMargins(NPC npc, Precision precision) {
+        var params = npc.getNavigator().getDefaultParameters();
+        double[] original = originalMargins.computeIfAbsent(npc.getId(),
+                id -> new double[]{params.distanceMargin(), params.pathDistanceMargin()});
+        if (precision.keepsNpcMargins()) {
+            params.distanceMargin(original[0]).pathDistanceMargin(original[1]);
+        } else {
+            params.pathDistanceMargin(precision.pathMargin()).distanceMargin(precision.distanceMargin());
+        }
     }
 
     private Assignment assignmentFor(Bot bot, NPC npc, Owner who) {
