@@ -62,7 +62,8 @@ Status: `IMPLEMENTED_AND_LIVE_VERIFIED`. Location: `scripts/ci/test-player/`, `s
 | Vanilla Totem of Undying does not void the link | IMPLEMENTED_AND_LIVE_VERIFIED | `NullTotemListener` (ignores unbound totems) | — | `live.totem.vanilla-popped-normally` (vanilla popped, player alive), `live.totem.vanilla-does-not-void-link` (units 2 → 2) | — |
 | Slot movement never activates | IMPLEMENTED_AND_LIVE_VERIFIED | Listener only handles resurrect/death/item-damage | — | `live.totem.slot-movement-no-activation` (off-hand → slot 5 → original slot) | — |
 | Void Link cleanup (NPCs, registry, tickets) | IMPLEMENTED_AND_LIVE_VERIFIED | `VoidLinkManager`, `ArmyManager.destroyArmy` | `ArmyRegistryTest` | `live.cleanup.army-and-npcs-removed`, `live.cleanup.chunk-tickets-released`; phase 2 `void-link.*` | Tasks and Sentinel state not checked (Sentinel not integrated). |
-| TOTEM_DESTROYED and ADMIN_RECALL modes | IMPLEMENTED_BUT_NOT_LIVE_VERIFIED | `VoidLinkMode` (mode matrix and parsing), `NullTotemListener.onDeath`, `onItemDamage`, `/null voidlink` | `VoidLinkModeTest` (matrix, parsing, defaults) | `cmd.voidlink.wrong-mode` only | Live phases with `totem.void-link-mode` set in a fresh server directory are not yet added. Prerequisite: a harness phase that patches config, a client action that drops or stores the bound totem, and a PlayerDeathEvent with Curse of Vanishing. CI cannot run them until the phase exists. |
+| TOTEM_DESTROYED activation mode | IMPLEMENTED_AND_LIVE_VERIFIED | `VoidLinkMode`, `NullTotemListener.onDeath`, `NullTotemListener.onItemDamage` | `VoidLinkModeTest` | Phase 9 (fresh server, `TOTEM_DESTROYED`): `mode.curse-death.void-link-once`, `mode.curse-death.army-voided`, `mode.fire-destroyed.void-link-once`, `mode.fire-destroyed.army-voided`, `mode.retained.not-triggered`, `mode.cross-owner.no-void-link`, `mode.vanilla.no-void-link`, `mode.move.not-triggered`, `mode.store.not-triggered`, `mode.drop.not-triggered`, `mode.fire-survivor.not-triggered` | Transfer by pickup by another player is NOT_TESTED (`mode.totem-destroyed.transfer-by-pickup`). |
+| ADMIN_RECALL activation mode | IMPLEMENTED_AND_LIVE_VERIFIED | `NullCommand.voidLinkRecall`, `VoidLinkManager.trigger` | `VoidLinkModeTest` | Phase 10 (fresh server, `ADMIN_RECALL`): `admin.permission.granted-by-bukkit`, `admin.permission.absent-for-plain`, `admin.denied.plain-player`, `admin.invalid.*` (5 cases), `admin.recall.FtLeaderA.*`, `admin.repeat.FtLeaderA.idempotent`, `admin.partial.FtLeaderB.npc-present-before`, `admin.recall.FtLeaderB.*`, `admin.others.*` | Tab completion for `voidlink` is NOT_TESTED (`admin.tab-completion.permission-aware`). |
 | Chunk ticket: movement and deletion | IMPLEMENTED_AND_LIVE_VERIFIED | `ChunkTicketManager`, `ChunkTicketLedger` | `ChunkTicketManagerTest` (10), `ChunkTicketLedgerTest` (7) | `chunk.ticket.*`, `chunk.old-chunk.ticket-removed`, `chunk.ticket.released-on-army-deletion` | Shutdown `releaseAll` not checked live. |
 | Rank armour (Netherite, FLOW trims, no Thorns) | IMPLEMENTED_AND_LIVE_VERIFIED | `NullNPCFactory`, `NullEquipmentManager` | `ArmorAndEnchantmentTest` (7) | `equipment.chest-trim.*`, `equipment.no-thorns.*`, `restart.equipment.*` | — |
 | Rank weapons and shields | IMPLEMENTED_AND_LIVE_VERIFIED | `WeaponPolicy`, `NullEquipmentManager` | `WeaponPolicyTest` (9) | `equipment.weapon.*`, `restart.equipment.*.weapon.*` | No crossbow: no ranged combat mode exists. |
@@ -86,7 +87,7 @@ Status: `IMPLEMENTED_AND_LIVE_VERIFIED`. Location: `scripts/ci/test-player/`, `s
 | Multi-army lifecycle stress | NOT_IMPLEMENTED | — | — | — | Not started. |
 | Skins: black skin and visibility | NOT_IMPLEMENTED (verification not possible yet) | `NullSkinManager` | — | `skin.black.applied` NOT_TESTED | See Blockers. |
 | Ranged (crossbow) | NOT_IMPLEMENTED | — | — | — | Decision: not assigned yet; no crossbow is equipped. |
-| Totem TOTEM_DESTROYED and ADMIN_RECALL modes | IMPLEMENTED_BUT_NOT_LIVE_VERIFIED | `VoidLinkMode` (mode matrix and parsing), `NullTotemListener.onDeath`, `onItemDamage`, `/null voidlink` | `VoidLinkModeTest` (matrix, parsing, defaults) | `cmd.voidlink.wrong-mode` only | Live phases with `totem.void-link-mode` set in a fresh server directory are not yet added. Prerequisite: a harness phase that patches config, a client action that drops or stores the bound totem, and a PlayerDeathEvent with Curse of Vanishing. CI cannot run them until the phase exists. |
+| Totem activation modes (summary) | IMPLEMENTED_AND_LIVE_VERIFIED, except the NOT_TESTED items named in the activation-mode section | see the two rows above | `VoidLinkModeTest` | phases 9 and 10 | see the activation-mode section |
 
 ## NOT_TESTED checks in the latest run (`52102021894`)
 
@@ -120,7 +121,7 @@ Not done in this milestone, in priority order:
 1. Combat matrix items not yet live: REGROUP interrupted by a valid hostile (combat, then REGROUP); FOLLOW with leader disconnect and reconnect; GUARD with an invalid guard point.
 2. Sentinel (Priority D): detect Sentinel and its compatibility, configure real NULL NPCs, route target selection through the shared policy, prevent leader and same-army attacks, respect foreign-army hostility, modes and combat overrides, and clean up on removal. Not started; the plugin does not call Sentinel.
 3. Multi-army (Priority E): at least three armies with different leaders; mode, ownership and chunk-ticket isolation; deletion and Void Link isolation; repeated spawn and removal; restart restore. Not started. The `void-link.other-leader-isolated` check needs this.
-4. Totem modes (Priority F): `VoidLinkMode` now enforces one trigger per mode, and ACTIVATION_ONLY no longer also fires on destruction. TOTEM_DESTROYED and ADMIN_RECALL live phases (each in its own fresh server directory) are not yet added; they stay NOT_TESTED until those phases run on CI.
+4. Totem modes (Priority F): TOTEM_DESTROYED and ADMIN_RECALL are live-verified in phases 9 and 10 (see the activation-mode section). Two items stay NOT_TESTED: a pickup transfer of a dropped Totem by another player, and tab completion for `voidlink`.
 5. Skins (Priority G): a valid signed texture fixture and production source; apply, restart restore, and client receipt. Blocked by the missing signed texture.
 6. Ranged (Priority G): the crossbow decision is not made; no crossbow is equipped; no ranged combat mode exists.
 7. Construction stays BLOCKED (see Blockers).
@@ -418,3 +419,60 @@ Frozen tree `a39b501` (identical for all five; the commits differ only in their 
 Result: 5 of 5 pass. No sample failed, so none was superseded. The stationary-leader window (`behaviour.passive.hold-with-leader-still`) measured 0.00 in every sample. Every GUARD check passed in every sample. Phase 8 passed 34 checks in each sample, with `void-link.restart-with-three-armies` NOT_TESTED.
 
 Runs before the freeze, not samples of the frozen tree: `52949004647` on `6902917` (tree `f403fd0`, the code commit before the documentation) also passed, with 239 total, 236 PASS, 0 FAIL, 3 NOT_TESTED, and unit 137/137. Its tree is not the frozen tree.
+
+## Activation modes: live evidence (milestone "Live Totem Activation and Admin Recall Completion")
+
+Exactly one mode is active, from `totem.void-link-mode`. `ACTIVATION_ONLY` is the default. The value is read case-insensitively with surrounding spaces ignored. A missing value means the default with no error. An unknown value falls back to `ACTIVATION_ONLY` and logs an error. `VoidLinkMode.accepts` is the only place where a mode admits a trigger, and each trigger belongs to exactly one mode.
+
+| Mode | Triggers that start a Void Link | Events that must not start one |
+|---|---|---|
+| `ACTIVATION_ONLY` (default) | `EntityResurrectEvent` for a player whose hand holding a bound Totem of Null was used | destruction of any kind, moves, drops, vanilla Totems |
+| `TOTEM_DESTROYED` | a `PlayerDeathEvent` in which a bound Totem the player held is absent from the drops (Curse of Vanishing), or a dropped bound Totem killed by fire or lava | a resurrection (pop), moves, stores, drops, vanilla Totems, another leader's Totem, stale or unowned tags |
+| `ADMIN_RECALL` | `/null voidlink <canonical-leader-uuid>` run by a sender with `totemofnull.admin` | every Totem event |
+
+### TOTEM_DESTROYED: event sequence (phase 9, CI run `52958908753` on `7aef57e`)
+
+The server runs with `totem.void-link-mode: TOTEM_DESTROYED` in a fresh directory. The harness records the Bukkit events itself (`ModeEventRecorder`) and checks the outcome against the registry, Citizens and the chunk tickets.
+
+1. A bound Totem is moved between slots with real window clicks (`InventoryClickEvent`), stored in main inventory and returned to the hotbar. No trigger.
+2. It is dropped with the real drop-stack packet. The recorder logs `PlayerDropItemEvent bound=true`. No trigger.
+3. Fire, one tick of burning (`EntityDamageEvent` `FIRE_TICK`, 1.00). The item survives and nothing is triggered.
+4. Fire until removal. The recorder logs repeated `FIRE_TICK` hits of 1.00. The item is removed and exactly one Void Link runs (`executions` 0 to 1). Army A is removed, its NPCs are destroyed and its tickets are released. Armies B and C are intact.
+5. Leader C dies holding three copies: one bound to leader B, one with a stale army tag, one with no owner tag. The recorder logs `inventoryBound=2 dropsBound=0`. No Void Link runs and B and C are intact.
+6. Leader B dies holding its own Curse-of-Vanishing Totem. The recorder logs `inventoryBound=1 dropsBound=0`. Exactly one Void Link runs and B is removed. C is intact.
+7. Leader C dies holding a bound Totem with the curse removed. The recorder logs `inventoryBound=1 dropsBound=1`, so the Totem is in the drops. No Void Link runs and C is intact.
+
+What the events showed about Paper 1.21.11: at `PlayerDeathEvent` the bound Totem is still in the inventory. Curse of Vanishing removes it after the event, so it is missing from the drops. A Totem without the curse appears in the drops. The production code relies on both facts. They are confirmed by the recorded sequence, not assumed.
+
+Holding a bound Totem in either hand changes the outcome. Vanilla pops it on lethal damage, which is a resurrection and so not a trigger in this mode. The death scenarios therefore keep the Totem out of both hands, and the harness checks that precondition (`mode.death.hands-free.*`). Note that a pop consumes the bound Totem and does not start a Void Link in this mode, because the specification reserves resurrection for `ACTIVATION_ONLY`.
+
+Exactly-once: a single burning item can produce several `FIRE_TICK` events, and each schedules one check for the next tick. The first executed Void Link removes the army from the registry, and `VoidLinkManager.trigger` returns at once for an army that is no longer registered. The phase verifies the result as `executions` 0 to 1, checked 40 ticks after removal.
+
+### ADMIN_RECALL (phase 10, CI run `52958908753` on `7aef57e`)
+
+- Permission: the administrator (`FtAdmin`) is not an operator. It receives `totemofnull.admin` through a Bukkit permission attachment (`op=false hasPermission=true`). The plain player (`FtPlain`) has neither (`op=false hasPermission=false`).
+- Denial: `FtPlain` runs `/null voidlink <A-uuid>` through chat and receives `Missing permission totemofnull.admin.`. Army A is intact and no Void Link runs.
+- Invalid input, run by the administrator through chat, with no army changed and no Void Link run: malformed (`not-a-uuid`), no hyphens, uppercase, unknown random leader (`No army is led by`), and the armyless administrator itself (`No army is led by`).
+- Recall of leader A: `Void Link executed for leader ... 2 unit(s) severed.` Army A is removed from the registry, its NPCs are destroyed and its tickets are released. B and C are intact.
+- Repeat recall of A: `No army is led by`, idempotent, no second execution.
+- Partial cleanup: one NPC of B is destroyed before the recall. The recall of B reports `2 unit(s) severed`: the count still includes the destroyed unit, because the army record keeps it until the removal runs, and the destroyed NPC is skipped without error. The recall removes every remaining unit, releases the tickets and leaves the registry clean. C is intact.
+- Isolation afterwards: leader C runs `/null passive` through chat, which is accepted, and C's army is still spawned in PASSIVE.
+
+### Multi-army isolation (live)
+
+Three leaders with independent armies were used in both phases. Phase 9: A's Void Link left B and C intact, B's left C intact, and C's cross-owner death left B and C intact. Phase 10: recalling A left B and C intact, and recalling B left C intact and operational.
+
+### Functional totals (CI run `52958908753`, commit `7aef57e`)
+
+- Unit tests: total=153, PASS=153, FAIL=0, SKIPPED=0.
+- Functional: total=311, PASS=306, FAIL=0, NOT_TESTED=5.
+- NOT_TESTED: `skin.black.applied`, `construction.physical.placement`, `void-link.restart-with-three-armies` (existing); `mode.totem-destroyed.transfer-by-pickup` and `admin.tab-completion.permission-aware` (new). Prerequisites: a second Mineflayer player must walk onto and pick up a dropped Totem, which the client does not do yet; and a `tab_complete` exchange must be added to the client and the harness.
+
+### Limitations
+
+- Pickup or transfer of a dropped bound Totem by a second player is not exercised.
+- Tab completion for `voidlink` is not exercised live. The earlier `tab.subcommands.*` checks cover the root subcommands only.
+- The missing-owner and stale-army fixtures are exercised on the death path only. The fire path with a stale army is not separately exercised; both paths resolve the army from the registry and compare the owner before any trigger.
+- The harness creates some Totems with `giveTotem` and then copies or edits them. It tampers the army and owner tags with the same keys the plugin reads. These are fixtures, not the plugin's own creation path.
+- The three-army restart remains NOT_TESTED.
+

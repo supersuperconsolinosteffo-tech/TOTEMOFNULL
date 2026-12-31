@@ -25,6 +25,7 @@ mvn -B clean verify                 # builds target/TotemOfNull.jar and runs the
 ```bash
 mvn -B -q package -DskipTests
 scripts/functional-test.sh          # phases 1-4 on server-functional/, phase 5 live client (server-live/), phases 6-7 behaviour (server-behaviour/)
+                                       # phase 8 three armies (server-multi/), phase 9 TOTEM_DESTROYED (server-totem-destroyed/), phase 10 ADMIN_RECALL (server-admin-recall/)
 ```
 
 Outputs:
@@ -62,7 +63,7 @@ These need a player client on a disposable world and are not verified by the har
 
 - Commands not yet automated: `follow`, `guard`, `passive`, `regroup`, `promote`, `killall`, `build` as a connected player.
 - Combat against other armies with a connected leader, and PASSIVE behaviour.
-- Totem activation modes TOTEM_DESTROYED and ADMIN_RECALL: implemented and unit-tested; live phases not yet added (NOT_TESTED).
+- Totem activation modes TOTEM_DESTROYED and ADMIN_RECALL: live-verified in phases 9 and 10. Still NOT_TESTED: pickup transfer of a dropped Totem by a second player, and tab completion for `voidlink` (see `IMPLEMENTATION_REPORT.md`).
 - Skins: set `skins.texture` and `skins.signature` to a valid signed texture, then check the NPCs visually.
 
 ## Commands and permissions
