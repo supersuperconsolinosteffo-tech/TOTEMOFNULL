@@ -3719,7 +3719,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             int[] site = s.site(b.id());
             out.append(" site=").append(site == null ? "none" : site[0] + "," + site[1] + "," + site[2]).append("] ");
         }
-        return out.toString();
+        return out.toString() + " lastFault=" + s.lastFault();
     }
 
     private boolean sessionPresent(Army army) {

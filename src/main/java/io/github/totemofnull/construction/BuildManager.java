@@ -294,8 +294,25 @@ public final class BuildManager {
                 if (budget[0] <= 0) {
                     break;
                 }
-                builderStep(session, bot, slot++, now, cooldown, budget);
+                try {
+                    builderStep(session, bot, slot++, now, cooldown, budget);
+                } catch (RuntimeException ex) {
+                    // One builder's failure must not stop the other builders or sessions. The attempt is counted as
+                    // failed, so the task is retried and eventually reported, never silently held.
+                    builderFault(session, bot, ex);
+                }
             }
+        }
+    }
+
+    /** Records an unexpected error from one builder step, logs it, and counts the attempt as failed. */
+    private void builderFault(BuildSession session, Bot bot, RuntimeException ex) {
+        session.recordFault(bot.username() + ": " + ex);
+        plugin.getLogger().log(java.util.logging.Level.WARNING,
+                "Construction: builder step failed for " + bot.username() + "; the attempt is counted as failed.", ex);
+        BuildTaskQueue.Task task = session.currentTask(bot.id());
+        if (task != null) {
+            failTask(session, bot, task);
         }
     }
 
