@@ -2234,19 +2234,35 @@ public final class FunctionalTestPlugin extends JavaPlugin {
 
     private void phaseTotemDestroyed() throws IOException {
         List<String> clients = List.of(LEADERS);
-        phaseActivationMode(clients, VoidLinkMode.TOTEM_DESTROYED, () -> spawnLeaders(clients, 0, () ->
-                stepVanillaTotem(() -> stepMoveStoreDrop(() -> stepFireSurvivor(() -> stepFireDestroyed(() ->
-                        stepCrossOwnerDeath(() -> stepCurseDeath(() -> stepRetainedDrop(() -> {
-                            notTested("mode.totem-destroyed.transfer-by-pickup",
-                                    "a second player picking up a dropped Totem is not driven by the client; "
-                                            + "the drop and burn paths are covered instead");
-                            finishModeScenario(clients);
-                        }))))))));
+        Runnable finish = () -> {
+            notTested("mode.totem-destroyed.transfer-by-pickup",
+                    "a second player picking up a dropped Totem is not driven by the client; "
+                            + "the drop and burn paths are covered instead");
+            finishModeScenario(clients);
+        };
+        Runnable retained = () -> stepRetainedDrop(finish);
+        Runnable curse = () -> stepCurseDeath(retained);
+        Runnable cross = () -> stepCrossOwnerDeath(curse);
+        Runnable burned = () -> stepFireDestroyed(cross);
+        Runnable survivor = () -> stepFireSurvivor(burned);
+        Runnable moved = () -> stepMoveStoreDrop(survivor);
+        phaseActivationMode(clients, VoidLinkMode.TOTEM_DESTROYED,
+                () -> spawnLeaders(clients, 0, () -> stepVanillaTotem(moved)));
     }
 
     /** Phase 10 (ADMIN_RECALL): permission, validation, recall, idempotency, partial cleanup and isolation. */
     private void phaseAdminRecall() throws IOException {
         List<String> clients = List.of("FtLeaderA", "FtLeaderB", "FtLeaderC", ADMIN_CLIENT, PLAIN_CLIENT);
+        Runnable finish = () -> {
+            notTested("admin.tab-completion.permission-aware",
+                    "tab completion needs a client tab_complete exchange; not automated in this phase");
+            finishModeScenario(clients);
+        };
+        Runnable operational = () -> stepOperational(finish);
+        Runnable partialB = () -> stepPartialRecall("FtLeaderB", operational);
+        Runnable repeatA = () -> stepRepeatRecall("FtLeaderA", partialB);
+        Runnable recallA = () -> stepRecall("FtLeaderA", repeatA);
+        Runnable invalid = () -> stepInvalidInputs(0, recallA);
         phaseActivationMode(clients, VoidLinkMode.ADMIN_RECALL, () -> spawnLeaders(List.of(LEADERS), 0, () -> {
             Player admin = player(ADMIN_CLIENT);
             Player plain = player(PLAIN_CLIENT);
@@ -2255,12 +2271,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                     "op=" + admin.isOp() + " hasPermission=" + admin.hasPermission("totemofnull.admin"));
             check("admin.permission.absent-for-plain", !plain.hasPermission("totemofnull.admin") && !plain.isOp(),
                     "op=" + plain.isOp() + " hasPermission=" + plain.hasPermission("totemofnull.admin"));
-            stepPlainDenied(() -> stepInvalidInputs(0, () -> stepRecall("FtLeaderA", () -> stepRepeatRecall("FtLeaderA",
-                    () -> stepPartialRecall("FtLeaderB", () -> stepOperational(() -> {
-                        notTested("admin.tab-completion.permission-aware",
-                                "tab completion needs a client tab_complete exchange; not automated in this phase");
-                        finishModeScenario(clients);
-                    })))))));
+            stepPlainDenied(invalid);
         }));
     }
 
