@@ -54,7 +54,12 @@ public final class BuildManager {
     /** Feet distance within which a builder that is already in placement reach may place without walking further. */
     static final double NEAR_ARRIVAL = 1.5;
     /** Builder checks (every 2 ticks) that may pass without a placement before the attempt is counted as failed. */
-    private static final int BUILDER_IDLE_LIMIT = 150;
+    /**
+     * Checks a builder may hold one task without placing. It must cover the whole bounded recovery ladder: each of the
+     * {@link #MAX_REPATHS} + 1 attempts needs {@link #STUCK_TICKS_BEFORE_RECOVERY} stuck checks. A shorter limit fired
+     * before the ladder could finish, which was the stall in the live phase 11 runs.
+     */
+    private static final int BUILDER_IDLE_LIMIT = (MAX_REPATHS + 1) * (STUCK_TICKS_BEFORE_RECOVERY + 1) + 20;
     /** Ticks between construction passes (the build task interval). */
     private static final int BUILD_TICK_INTERVAL = 2;
 
@@ -511,6 +516,8 @@ public final class BuildManager {
             armies.navigator().releaseOwnedBy(bot.id(), npc, MovementPolicy.Owner.BUILD);
             return;
         }
+        // A stuck approach abandons this standing site, so the next attempt chooses a fresh one.
+        session.setSite(bot.id(), null);
         int attempts = session.incrementRepaths(bot.id());
         armies.navigator().releaseOwnedBy(bot.id(), npc, MovementPolicy.Owner.BUILD);
         if (attempts > MAX_REPATHS) {
