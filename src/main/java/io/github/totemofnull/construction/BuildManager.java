@@ -147,6 +147,8 @@ public final class BuildManager {
             if (task.status() != BuildTaskQueue.Status.COMPLETED) {
                 continue;
             }
+            // Load the chunk first: an unloaded chunk would otherwise read as a mismatch and requeue finished work.
+            world.getChunkAt(task.x() >> 4, task.z() >> 4);
             Location at = new Location(world, task.x(), task.y(), task.z());
             if (!placement.matches(at, task.blockData()) && queue.requeue(task)) {
                 requeued++;

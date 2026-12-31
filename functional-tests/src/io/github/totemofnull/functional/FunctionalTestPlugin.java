@@ -199,6 +199,22 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                     phaseConstruction();
                     return;
                 }
+                case 12 -> {
+                    phaseCombatLifecycle();
+                    return;
+                }
+                case 13 -> {
+                    phaseReassignLifecycle();
+                    return;
+                }
+                case 14 -> {
+                    phaseRestartSave();
+                    return;
+                }
+                case 15 -> {
+                    phaseRestartRestore();
+                    return;
+                }
                 default -> check("phase.known", false, "unknown phase " + phase);
             }
         } catch (RuntimeException | IOException ex) {
@@ -314,7 +330,6 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 registry.getById(bots.get(0).npcId())) && registry.getById(bots.get(0).npcId()).isSpawned(),
                 "unconfigured skin reports false and keeps the NPC");
         notTested("skin.black.applied", "requires skins.texture and skins.signature; no valid signed texture is available offline");
-        notTested("construction.physical.placement", "needs WorldEdit runtime; not installed (see report)");
         checkSentinel(registry, bots.get(0), base);
     }
 
@@ -3918,17 +3933,9 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             next.run();
         });
 
-        // Not automated in this phase: each needs a prerequisite that the harness cannot create on this server.
+        // Lifecycle items (combat pause, reassignment after removal, restart restore) are checked in phases 12-15.
         steps.add(next -> {
-            notTested("construction.combat.pause-and-resume", "not automated: needs a hostile to attack a builder during "
-                    + "a running build. Required: a scripted zombie attack in this phase, checking BUILD is interrupted "
-                    + "and resumes after combat");
-            notTested("construction.restart.restore", "not automated: needs a second server run on the same data "
-                    + "directory with an unfinished build. Required: a restart phase that re-checks every completed block "
-                    + "and does not re-place it");
-            notTested("construction.reassign.unavailable-npc", "not automated: needs one builder removed while the other "
-                    + "keeps building. Required: a removal step through the regular path and a check that the removed "
-                    + "builder's claim returns to the queue");
+            checkPhysicalPlacement();
             next.run();
         });
         return steps;
@@ -3939,6 +3946,16 @@ public final class FunctionalTestPlugin extends JavaPlugin {
      * requires both bots to have placed blocks.
      */
     private void verifyBuild(String label, BuildSession s, Army army, int expectedBuilders) {
+        verifyBuild(label, s, army, expectedBuilders, null, 0);
+    }
+
+    /**
+     * Full check of one build. {@code knownBuilders} adds bots that are no longer in the army (removed builders still
+     * placed blocks). {@code restoredTasks} counts tasks completed by a restore, which were never placed in this run.
+     * {@code expectedBuilders} of zero skips the cooperation check.
+     */
+    private void verifyBuild(String label, BuildSession s, Army army, int expectedBuilders, Set<UUID> knownBuilders,
+                             int restoredTasks) {
         if (s == null || army == null) {
             check("construction." + label + ".session-available", false, "no session");
             return;
@@ -3970,17 +3987,20 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         for (Bot b : army.bots()) {
             botIds.add(b.id());
         }
+        if (knownBuilders != null) {
+            botIds.addAll(knownBuilders);
+        }
         boolean allByArmy = placements.stream().allMatch(p -> botIds.contains(p.bot()));
         int completed = s.queue().count(BuildTaskQueue.Status.COMPLETED);
         check("construction." + label + ".placed-by-npc-tasks",
-                placements.size() == s.placed() && allByArmy && completed == s.placed() + s.verifiedExisting() + s.skipped(),
+                placements.size() == s.placed() && allByArmy && completed == s.placed() + s.verifiedExisting() + s.skipped() + restoredTasks,
                 "placements=" + placements.size() + " placed=" + s.placed() + " completed=" + completed
                         + " verifiedExisting=" + s.verifiedExisting() + " allByArmy=" + allByArmy);
         double maxDistance = placements.stream().mapToDouble(BuildSession.Placement::distance).max().orElse(-1);
         check("construction." + label + ".placed-within-reach", !placements.isEmpty() && maxDistance <= BUILD_REACH,
                 "maxDistance=" + String.format("%.2f", maxDistance) + " limit=" + BUILD_REACH);
         Map<UUID, Integer> by = s.builtBy();
-        check("construction." + label + ".cooperation", by.size() == expectedBuilders && by.values().stream().allMatch(v -> v > 0),
+        if (expectedBuilders > 0) check("construction." + label + ".cooperation", by.size() == expectedBuilders && by.values().stream().allMatch(v -> v > 0),
                 "builders=" + by.size() + " expected=" + expectedBuilders + " counts=" + by.values());
     }
 
@@ -4043,5 +4063,480 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 || (buildArmyB != null && host.tickets().holds(buildArmyB.id()));
         check("construction.cleanup.tickets-released", !held, "held=" + held);
         finishModeScenario(clients);
+    }
+
+    // ---------------------------------------------------------------- phases 12-15: construction lifecycle
+
+    /** The one leader that runs the lifecycle phases 12-15 (one real client). */
+    private static final String LIFE_LEADER = "FtLeaderA";
+    /** Plugin data file written by phase 14 and read by phase 15. */
+    private static final String RESTART_STATE = "restart-state.txt";
+    /** Ticks the combat window stays open before the attacker is removed. */
+    private static final int COMBAT_HOLD_TICKS = 200;
+
+    private Zombie combatZombie;
+    private int combatPlacedAt;
+    private int combatPlacementsBefore;
+    private Set<Integer> finishedBeforeCombat = new HashSet<>();
+    private Set<UUID> knownBuilders = new HashSet<>();
+    private UUID victimId;
+    private UUID survivorId;
+    private BuildTaskQueue.Task victimTask;
+    private long deathTick = -1;
+    private int savedCompleted = -1;
+    private int failuresAtStart;
+
+    private void phaseCombatLifecycle() throws IOException {
+        List<String> clients = List.of(LIFE_LEADER);
+        phaseActivationMode(clients, VoidLinkMode.ACTIVATION_ONLY,
+                () -> runBuildSteps(combatSteps(clients), 0, () -> finishLifecycle(clients)));
+    }
+
+    private void phaseReassignLifecycle() throws IOException {
+        List<String> clients = List.of(LIFE_LEADER);
+        phaseActivationMode(clients, VoidLinkMode.ACTIVATION_ONLY,
+                () -> runBuildSteps(reassignSteps(clients), 0, () -> finishLifecycle(clients)));
+    }
+
+    private void phaseRestartSave() throws IOException {
+        List<String> clients = List.of(LIFE_LEADER);
+        phaseActivationMode(clients, VoidLinkMode.ACTIVATION_ONLY,
+                () -> runBuildSteps(restartSaveSteps(clients), 0, this::finishSuite));
+    }
+
+    private void phaseRestartRestore() throws IOException {
+        List<String> clients = List.of(LIFE_LEADER);
+        Map<String, String> saved = readRestartState();
+        phaseActivationMode(clients, VoidLinkMode.ACTIVATION_ONLY,
+                () -> runBuildSteps(restartRestoreSteps(clients, saved), 0, () -> finishLifecycle(clients)));
+    }
+
+    /** Operator leader, a stone site beside the leader, and the leader teleported onto it. Also starts the composite window. */
+    private Consumer<Runnable> lifecycleSetup() {
+        return next -> {
+            Player leader = player(LIFE_LEADER);
+            leader.setOp(true);
+            siteA = prepareSite(SITE_A_X, SITE_A_Z);
+            leader.teleport(siteA);
+            failuresAtStart = failures;
+            next.run();
+        };
+    }
+
+    /** Starts ft-wall through the real chat command and records its session. */
+    private Consumer<Runnable> startWall(String checkName) {
+        return next -> clientSays(LIFE_LEADER, "/null build ft-wall", ack -> waitTicks(
+                () -> sessionPresent(buildArmyA), 400, () -> {
+                    wallSession = host.builds().session(buildArmyA.id()).orElse(null);
+                    check(checkName, wallSession != null && wallSession.totalPlanned() == 24,
+                            wallSession == null ? "no session; ack=" + tail(ack.detail())
+                                    : "total=" + wallSession.totalPlanned());
+                    next.run();
+                }));
+    }
+
+    private Set<Integer> completedIndices(BuildSession s) {
+        Set<Integer> out = new HashSet<>();
+        for (BuildTaskQueue.Task t : s.queue().tasks()) {
+            if (t.status() == BuildTaskQueue.Status.COMPLETED) {
+                out.add(t.index());
+            }
+        }
+        return out;
+    }
+
+    /** True when every planned block of the session has exactly its planned state in the world. */
+    private boolean allBlocksMatch(BuildSession s) {
+        World world = s.origin().getWorld();
+        return s.queue().tasks().stream().allMatch(t ->
+                worldState(world, t.x(), t.y(), t.z()).equals(canonicalState(t.blockData())));
+    }
+
+    private boolean combatEngaged() {
+        return wallSession != null && combatZombie != null && buildArmyA != null && wallSession.paused()
+                && wallSession.pauseReason() == BuildSession.PauseReason.COMBAT
+                && combatZombie.getUniqueId().equals(buildArmyA.target());
+    }
+
+    /** Finishes a lifecycle phase: no session may remain, then the normal army and client cleanup. */
+    private void finishLifecycle(List<String> clients) {
+        check("construction.cleanup.no-sessions", host.builds().sessions().isEmpty(),
+                "sessions=" + host.builds().sessions().size());
+        finishModeScenario(clients);
+    }
+
+    private List<Consumer<Runnable>> combatSteps(List<String> clients) {
+        List<Consumer<Runnable>> steps = new ArrayList<>();
+        steps.add(lifecycleSetup());
+        steps.add(next -> spawnUnits(LIFE_LEADER, 2, next));
+        steps.add(startWall("lifecycle.combat.build-started"));
+        steps.add(next -> waitTicks(() -> wallSession != null && wallSession.placed() >= 3, 1200, () -> {
+            check("construction.combat.placed-before-attack", wallSession != null && wallSession.placed() >= 3,
+                    "placed=" + (wallSession == null ? -1 : wallSession.placed()));
+            next.run();
+        }));
+
+        // The attack is a real damage event from a hostile mob. The zombie is harness-owned: no AI, and invulnerable so
+        // that the combat window stays open for the whole check instead of ending when the units kill it.
+        steps.add(next -> {
+            if (wallSession == null) {
+                finishSuite();
+                return;
+            }
+            finishedBeforeCombat = completedIndices(wallSession);
+            combatPlacementsBefore = wallSession.placements().size();
+            Player leader = player(LIFE_LEADER);
+            combatZombie = leader.getWorld().spawn(leader.getLocation().add(-2, 0, 0), Zombie.class, z -> {
+                z.setAI(false);
+                z.setPersistent(true);
+                z.setInvulnerable(true);
+            });
+            combatPlacedAt = wallSession.placed();
+            // A real damage event on an army member (the same pattern as the liveDefense check in phase 6).
+            Bot attacked = buildArmyA.bots().iterator().next();
+            NPC attackedBody = host.armies().npc(attacked);
+            ((LivingEntity) attackedBody.getEntity()).damage(4.0, combatZombie);
+            next.run();
+        });
+        steps.add(next -> waitTicks(this::combatEngaged, 200, () -> {
+            check("construction.combat.engaged-with-attacker", combatEngaged(),
+                    "target=" + (buildArmyA == null ? null : buildArmyA.target())
+                            + " zombie=" + (combatZombie == null ? null : combatZombie.getUniqueId()));
+            check("construction.combat.construction-paused", wallSession != null && wallSession.paused()
+                            && wallSession.pauseReason() == BuildSession.PauseReason.COMBAT,
+                    "paused=" + (wallSession == null ? "n/a" : wallSession.paused() + " reason=" + wallSession.pauseReason()));
+            List<Bot> bots = List.copyOf(buildArmyA.bots());
+            check("construction.combat.builders-in-combat",
+                    !bots.isEmpty() && bots.stream().allMatch(b -> b.state() == BotState.COMBAT),
+                    "states=" + bots.stream().map(b -> b.state().name()).toList());
+            boolean noClaims = wallSession.queue().count(BuildTaskQueue.Status.CLAIMED) == 0
+                    && wallSession.queue().count(BuildTaskQueue.Status.IN_PROGRESS) == 0
+                    && bots.stream().allMatch(b -> wallSession.currentTask(b.id()) == null);
+            check("construction.combat.claims-released", noClaims, "claimed=" + wallSession.queue().count(BuildTaskQueue.Status.CLAIMED)
+                    + " inProgress=" + wallSession.queue().count(BuildTaskQueue.Status.IN_PROGRESS));
+            List<String> nav = bots.stream().map(b -> host.armies().navigator().describe(b.id())).toList();
+            check("construction.combat.no-build-navigation", nav.stream().noneMatch(d -> d.contains("owner=BUILD")),
+                    "nav=" + nav);
+            next.run();
+        }));
+        steps.add(next -> waitTicks(() -> false, COMBAT_HOLD_TICKS, () -> {
+            check("construction.combat.no-placement-during-combat",
+                    wallSession != null && wallSession.placed() == combatPlacedAt,
+                    "placedAtAttack=" + combatPlacedAt + " now=" + (wallSession == null ? -1 : wallSession.placed()));
+            World world = wallSession == null ? null : wallSession.origin().getWorld();
+            boolean untouched = wallSession != null && wallSession.queue().tasks().stream()
+                    .filter(t -> finishedBeforeCombat.contains(t.index()))
+                    .allMatch(t -> worldState(world, t.x(), t.y(), t.z()).equals(canonicalState(t.blockData())));
+            check("construction.combat.finished-blocks-untouched", untouched, "finished=" + finishedBeforeCombat.size());
+            check("construction.combat.still-engaged", combatEngaged(), "target=" + (buildArmyA == null ? null : buildArmyA.target()));
+            next.run();
+        }));
+
+        // End of combat: the attacker is removed through the normal death path of a mob.
+        steps.add(next -> {
+            combatZombie.remove();
+            next.run();
+        });
+        steps.add(next -> waitTicks(() -> wallSession != null && !wallSession.paused() && buildArmyA.target() == null, 400, () -> {
+            boolean back = wallSession != null && !wallSession.paused() && buildArmyA.target() == null
+                    && buildArmyA.bots().stream().allMatch(b -> b.state() == BotState.BUILD);
+            check("construction.combat.resumed-after-combat", back, "paused=" + (wallSession == null ? "n/a" : wallSession.paused())
+                    + " states=" + buildArmyA.bots().stream().map(b -> b.state().name()).toList());
+            next.run();
+        }));
+        steps.add(next -> waitTicks(() -> wallSession == null || wallSession.placed() > combatPlacedAt || !sessionPresent(buildArmyA), 600, () -> {
+            check("construction.combat.construction-resumes", wallSession != null
+                            && (wallSession.placed() > combatPlacedAt || !sessionPresent(buildArmyA)),
+                    "placedAtAttack=" + combatPlacedAt + " now=" + (wallSession == null ? -1 : wallSession.placed()));
+            next.run();
+        }));
+        steps.add(next -> waitTicks(() -> !sessionPresent(buildArmyA), 3000, () -> {
+            check("construction.combat.build-finished", wallSession != null && !sessionPresent(buildArmyA)
+                    && wallSession.queue().isFinished(), "placed=" + (wallSession == null ? -1 : wallSession.placed()));
+            next.run();
+        }));
+        steps.add(next -> {
+            if (wallSession == null) {
+                finishSuite();
+                return;
+            }
+            long repeated = wallSession.placements().stream().skip(combatPlacementsBefore)
+                    .filter(p -> finishedBeforeCombat.contains(p.taskIndex())).count();
+            check("construction.combat.no-replacement-of-finished-blocks", repeated == 0, "repeated=" + repeated);
+            verifyBuild("combat", wallSession, buildArmyA, 0);
+            next.run();
+        });
+        steps.add(next -> {
+            check("construction.combat.pause-and-resume", failures == failuresAtStart,
+                    "combat sub-checks failed=" + (failures - failuresAtStart));
+            next.run();
+        });
+        return steps;
+    }
+
+    /** The bot that holds a claim and has already placed a block: the unit that will be removed. */
+    private Bot chooseVictim() {
+        for (Bot b : buildArmyA.bots()) {
+            if (wallSession.currentTask(b.id()) != null && wallSession.builtBy().containsKey(b.id())) {
+                return b;
+            }
+        }
+        return null;
+    }
+
+    private List<Consumer<Runnable>> reassignSteps(List<String> clients) {
+        List<Consumer<Runnable>> steps = new ArrayList<>();
+        steps.add(lifecycleSetup());
+        steps.add(next -> spawnUnits(LIFE_LEADER, 2, next));
+        steps.add(startWall("lifecycle.reassign.build-started"));
+        steps.add(next -> waitTicks(() -> wallSession != null && wallSession.placed() >= 4, 1200, () -> {
+            check("construction.reassign.placed-before-removal", wallSession != null && wallSession.placed() >= 4,
+                    "placed=" + (wallSession == null ? -1 : wallSession.placed()));
+            next.run();
+        }));
+        steps.add(next -> {
+            if (wallSession == null) {
+                finishSuite();
+                return;
+            }
+            knownBuilders = new HashSet<>();
+            for (Bot b : buildArmyA.bots()) {
+                knownBuilders.add(b.id());
+            }
+            Bot victim = chooseVictim();
+            Bot survivor = victim == null ? null : buildArmyA.bots().stream()
+                    .filter(b -> !b.id().equals(victim.id())).findFirst().orElse(null);
+            NPC body = victim == null ? null : host.armies().npc(victim);
+            if (victim == null || survivor == null || body == null || body.getEntity() == null) {
+                check("construction.reassign.victim-selected", false, "no builder with a claim and placed blocks");
+                finishSuite();
+                return;
+            }
+            victimId = victim.id();
+            survivorId = survivor.id();
+            victimTask = wallSession.currentTask(victimId);
+            check("construction.reassign.victim-held-claim", victimTask != null && victimTask.status() != BuildTaskQueue.Status.COMPLETED,
+                    "victim=" + victim.username() + " task=" + (victimTask == null ? "none"
+                            : victimTask.x() + "," + victimTask.y() + "," + victimTask.z() + " " + victimTask.status())
+                            + " placedByVictim=" + wallSession.builtBy().get(victimId));
+            // A real death: damage to the NPC body. The death listener removes the unit and releases its claim.
+            deathTick = Bukkit.getCurrentTick();
+            ((LivingEntity) body.getEntity()).damage(1000.0);
+            next.run();
+        });
+        steps.add(next -> waitTicks(() -> victimId != null && buildArmyA.bots().stream().noneMatch(b -> b.id().equals(victimId)), 200, () -> {
+            check("construction.reassign.unit-removed", victimId != null && buildArmyA.bots().size() == 1
+                    && buildArmyA.bots().stream().allMatch(b -> b.id().equals(survivorId)),
+                    "bots=" + buildArmyA.bots().size());
+            boolean released = wallSession.queue().tasks().stream().noneMatch(t -> victimId.equals(t.owner()))
+                    && wallSession.currentTask(victimId) == null;
+            check("construction.reassign.claim-released", released, "victimOwnsNothing=" + released);
+            next.run();
+        }));
+        steps.add(next -> waitTicks(() -> victimTask != null && victimTask.status() == BuildTaskQueue.Status.COMPLETED, 1200, () -> {
+            List<BuildSession.Placement> onTask = wallSession.placements().stream()
+                    .filter(p -> p.taskIndex() == victimTask.index()).toList();
+            boolean bySurvivor = onTask.size() == 1 && survivorId.equals(onTask.get(0).bot());
+            check("construction.reassign.task-taken-by-survivor", bySurvivor,
+                    "placementsOnTask=" + onTask.size() + " status=" + victimTask.status());
+            next.run();
+        }));
+        steps.add(next -> waitTicks(() -> !sessionPresent(buildArmyA), 3000, () -> {
+            check("construction.reassign.build-completes", wallSession != null && !sessionPresent(buildArmyA)
+                    && wallSession.queue().isFinished(), "placed=" + (wallSession == null ? -1 : wallSession.placed())
+                    + " failed=" + (wallSession == null ? -1 : wallSession.failed()));
+            long afterDeath = wallSession == null ? -1 : wallSession.placements().stream()
+                    .filter(p -> victimId.equals(p.bot()) && p.tick() >= deathTick).count();
+            check("construction.reassign.no-placement-after-removal", afterDeath == 0, "placementsAfterDeath=" + afterDeath);
+            if (wallSession != null) {
+                verifyBuild("reassign", wallSession, buildArmyA, 0, knownBuilders, 0);
+            }
+            next.run();
+        }));
+        steps.add(next -> {
+            check("construction.reassign.unavailable-npc", failures == failuresAtStart,
+                    "reassign sub-checks failed=" + (failures - failuresAtStart));
+            next.run();
+        });
+        return steps;
+    }
+
+    private List<Consumer<Runnable>> restartSaveSteps(List<String> clients) {
+        List<Consumer<Runnable>> steps = new ArrayList<>();
+        steps.add(lifecycleSetup());
+        steps.add(next -> spawnUnits(LIFE_LEADER, 2, next));
+        steps.add(startWall("lifecycle.restart.build-started"));
+        steps.add(next -> waitTicks(() -> wallSession != null && wallSession.placed() >= 10, 1500, () -> {
+            check("construction.restart.placed-before-save", wallSession != null && wallSession.placed() >= 10,
+                    "placed=" + (wallSession == null ? -1 : wallSession.placed()));
+            next.run();
+        }));
+        // Pause through the real command: claims are released, nothing more is placed, and the saved record is stable.
+        steps.add(next -> expectReply(LIFE_LEADER, "/null build pause", "Construction paused",
+                "construction.restart.paused-for-save", next));
+        steps.add(next -> waitTicks(() -> wallSession != null && wallSession.paused(), 200, () -> {
+            if (wallSession == null) {
+                finishSuite();
+                return;
+            }
+            List<BuildTaskQueue.Task> done = wallSession.queue().tasks().stream()
+                    .filter(t -> t.status() == BuildTaskQueue.Status.COMPLETED)
+                    .sorted(java.util.Comparator.comparingInt(BuildTaskQueue.Task::index)).toList();
+            if (done.size() < 4) {
+                check("construction.restart.saved-state", false, "completed=" + done.size());
+                finishSuite();
+                return;
+            }
+            // Fault injection after placement and before shutdown. The saved progress still records both tasks as
+            // COMPLETED, so only the restore's world check can detect them: one block is removed (missing), and one
+            // is replaced by water (a wrong, replaceable block). A solid wrong block is never destroyed by design.
+            BuildTaskQueue.Task missing = done.get(0);
+            BuildTaskQueue.Task wrong = done.get(done.size() - 1);
+            World world = wallSession.origin().getWorld();
+            world.getBlockAt(missing.x(), missing.y(), missing.z()).setType(Material.AIR, false);
+            world.getBlockAt(wrong.x(), wrong.y(), wrong.z()).setType(Material.WATER, false);
+            savedCompleted = done.size();
+            try {
+                String text = "army=" + buildArmyA.id() + "\n"
+                        + "bots=" + buildArmyA.bots().stream().map(b -> b.id().toString()).reduce((a, b) -> a + "," + b).orElse("") + "\n"
+                        + "npcs=" + buildArmyA.bots().stream().map(b -> String.valueOf(b.npcId())).reduce((a, b) -> a + "," + b).orElse("") + "\n"
+                        + "completed=" + savedCompleted + "\n"
+                        + "missing=" + missing.index() + "\n"
+                        + "wrong=" + wrong.index() + "\n";
+                Files.writeString(getDataFolder().toPath().resolve(RESTART_STATE), text, StandardCharsets.UTF_8);
+                check("construction.restart.saved-state", true, "completed=" + savedCompleted + " missing=" + missing.index()
+                        + " wrong=" + wrong.index() + " paused=" + wallSession.paused());
+            } catch (IOException ex) {
+                check("construction.restart.saved-state", false, ex.toString());
+            }
+            // The shutdown saves the army and the paused build session through the plugin's normal save path.
+            next.run();
+        }));
+        return steps;
+    }
+
+    private Map<String, String> readRestartState() throws IOException {
+        Map<String, String> values = new HashMap<>();
+        for (String line : Files.readAllLines(getDataFolder().toPath().resolve(RESTART_STATE), StandardCharsets.UTF_8)) {
+            int eq = line.indexOf('=');
+            if (eq > 0) {
+                values.put(line.substring(0, eq), line.substring(eq + 1));
+            }
+        }
+        return values;
+    }
+
+    private static Set<String> csv(String value) {
+        Set<String> out = new HashSet<>();
+        if (value != null) {
+            for (String part : value.split(",")) {
+                if (!part.isBlank()) {
+                    out.add(part.trim());
+                }
+            }
+        }
+        return out;
+    }
+
+    private List<Consumer<Runnable>> restartRestoreSteps(List<String> clients, Map<String, String> saved) {
+        List<Consumer<Runnable>> steps = new ArrayList<>();
+        steps.add(next -> {
+            failuresAtStart = failures;
+            next.run();
+        });
+        steps.add(next -> waitTicks(() -> restoredArmy() != null && restoredSession() != null, 1200, () -> {
+            buildArmyA = restoredArmy();
+            wallSession = restoredSession();
+            if (buildArmyA == null || wallSession == null) {
+                check("construction.restart.army-restored", false, "army=" + (buildArmyA != null) + " session=" + (wallSession != null));
+                finishSuite();
+                return;
+            }
+            Set<String> botIds = new HashSet<>();
+            Set<String> npcIds = new HashSet<>();
+            for (Bot b : buildArmyA.bots()) {
+                botIds.add(b.id().toString());
+                npcIds.add(String.valueOf(b.npcId()));
+            }
+            check("construction.restart.army-restored", buildArmyA.id().toString().equals(saved.get("army"))
+                            && botIds.equals(csv(saved.get("bots"))) && buildArmyA.bots().size() == 2,
+                    "army=" + buildArmyA.id() + " bots=" + botIds.size());
+            check("construction.restart.no-duplicate-npcs", npcIds.equals(csv(saved.get("npcs")))
+                            && npcIds.size() == buildArmyA.bots().size(),
+                    "npcs=" + npcIds + " saved=" + csv(saved.get("npcs")));
+            check("construction.restart.no-duplicate-army-or-session",
+                    host.armies().armies().size() == 1 && host.builds().sessions().size() == 1,
+                    "armies=" + host.armies().armies().size() + " sessions=" + host.builds().sessions().size());
+            check("construction.restart.pause-restored", wallSession.paused(),
+                    "paused=" + wallSession.paused() + " reason=" + wallSession.pauseReason());
+            // COMPLETED now and not placed since the restore = the progress restored from the save.
+            Set<Integer> restored = completedIndices(wallSession);
+            Set<Integer> placedNow = new HashSet<>();
+            for (BuildSession.Placement p : wallSession.placements()) {
+                placedNow.add(p.taskIndex());
+            }
+            restored.removeAll(placedNow);
+            int missing = Integer.parseInt(saved.get("missing"));
+            int wrong = Integer.parseInt(saved.get("wrong"));
+            boolean requeued = !restored.contains(missing) && !restored.contains(wrong);
+            check("construction.restart.completed-checked-against-world",
+                    restored.size() == savedCompleted - 2 && requeued,
+                    "restoredCompleted=" + restored.size() + " saved=" + savedCompleted + " missingRequeued="
+                            + !restored.contains(missing) + " wrongRequeued=" + !restored.contains(wrong));
+            restoredTasks = restored;
+            next.run();
+        }));
+        steps.add(next -> expectReply(LIFE_LEADER, "/null build resume", "resumed",
+                "construction.restart.resume-accepted", next));
+        steps.add(next -> waitTicks(() -> !sessionPresent(buildArmyA), 3000, () -> {
+            check("construction.restart.build-completes", wallSession != null && !sessionPresent(buildArmyA)
+                    && wallSession.queue().isFinished(), "placed=" + (wallSession == null ? -1 : wallSession.placed())
+                    + " failed=" + (wallSession == null ? -1 : wallSession.failed()));
+            if (wallSession != null) {
+                long recompleted = wallSession.placements().stream().filter(p -> restoredTasks.contains(p.taskIndex())).count();
+                check("construction.restart.no-recompletion", recompleted == 0, "placedAgainAfterRestore=" + recompleted);
+                verifyBuild("restart", wallSession, buildArmyA, 0, knownBuilders(), restoredTasks.size());
+            }
+            next.run();
+        }));
+        steps.add(next -> {
+            check("construction.restart.restore", failures == failuresAtStart,
+                    "restore sub-checks failed=" + (failures - failuresAtStart));
+            next.run();
+        });
+        return steps;
+    }
+
+    private Set<Integer> restoredTasks = new HashSet<>();
+
+    private Set<UUID> knownBuilders() {
+        Set<UUID> ids = new HashSet<>(knownBuilders);
+        if (buildArmyA != null) {
+            for (Bot b : buildArmyA.bots()) {
+                ids.add(b.id());
+            }
+        }
+        return ids;
+    }
+
+    private Army restoredArmy() {
+        Player leader = Bukkit.getPlayerExact(LIFE_LEADER);
+        return leader == null ? null : host.armies().armyOfLeader(leader.getUniqueId()).orElse(null);
+    }
+
+    private BuildSession restoredSession() {
+        Army army = restoredArmy();
+        return army == null ? null : host.builds().session(army.id()).orElse(null);
+    }
+
+    /** Lifecycle-level physical check: both fixtures are complete, every planned block matches, and NPC placement is all of it. */
+    private void checkPhysicalPlacement() {
+        boolean wallOk = wallSession != null && wallSession.queue().isFinished() && allBlocksMatch(wallSession)
+                && wallSession.placements().size() == wallSession.placed();
+        boolean stairOk = stairSession != null && stairSession.queue().isFinished() && allBlocksMatch(stairSession)
+                && stairSession.placements().size() == stairSession.placed();
+        check("construction.physical.npc-placement", wallOk && stairOk,
+                "wall=" + wallOk + " stair=" + stairOk + " placedByNpc="
+                        + (wallSession == null ? -1 : wallSession.placed()) + "+" + (stairSession == null ? -1 : stairSession.placed()));
     }
 }

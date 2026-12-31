@@ -29,11 +29,14 @@ SERVER_MULTI="$ROOT/server-multi"
 SERVER_TOTEM_DESTROYED="$ROOT/server-totem-destroyed"
 SERVER_ADMIN_RECALL="$ROOT/server-admin-recall"
 SERVER_CONSTRUCTION="$ROOT/server-construction"
+SERVER_LIFECYCLE_COMBAT="$ROOT/server-lifecycle-combat"
+SERVER_LIFECYCLE_REASSIGN="$ROOT/server-lifecycle-reassign"
+SERVER_RESTART="$ROOT/server-restart"
 PHASE_TIMEOUT="${PHASE_TIMEOUT:-300}"
 LIVE_TIMEOUT="${LIVE_TIMEOUT:-480}"
 RESULTS="$ROOT/functional-results.txt"
 SUMMARY="$ROOT/functional-summary.txt"
-PHASES="1 2 3 4 5 6 7 8 9 10 11"
+PHASES="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15"
 CONFIG_MAIN="$SERVER_MAIN/plugins/TotemOfNull/config.yml"
 FAILED=0
 
@@ -48,12 +51,15 @@ phase_dir() {
     9) echo "$SERVER_TOTEM_DESTROYED" ;;
     10) echo "$SERVER_ADMIN_RECALL" ;;
     11) echo "$SERVER_CONSTRUCTION" ;;
+    12) echo "$SERVER_LIFECYCLE_COMBAT" ;;
+    13) echo "$SERVER_LIFECYCLE_REASSIGN" ;;
+    14|15) echo "$SERVER_RESTART" ;;
     *) echo "$SERVER_MAIN" ;;
   esac
 }
 
 # Phases that run a real client.
-needs_client() { case "$1" in 5|6|7|8|9|10|11) return 0 ;; *) return 1 ;; esac; }
+needs_client() { case "$1" in 5|6|7|8|9|10|11|12|13|14|15) return 0 ;; *) return 1 ;; esac; }
 
 # Phase 8 leaders: one real client process per leader, each with its own control directory.
 MULTI_LEADERS="FtLeaderA FtLeaderB FtLeaderC"
@@ -172,12 +178,24 @@ run_phase() {
     cp functional-tests/schematics/*.schem "$SERVER_CONSTRUCTION/plugins/TotemOfNull/schematics/" || { fail "phase 11: could not copy schematics"; return; }
     timeout="$LIVE_TIMEOUT"
   fi
+  if [ "$n" = "12" ] || [ "$n" = "13" ] || [ "$n" = "14" ]; then
+    # Fresh directories with the construction schematics. Phase 14 saves a partial build; phase 15 reuses its directory.
+    prepare_server "$dir"
+    mkdir -p "$dir/plugins/TotemOfNull/schematics"
+    cp functional-tests/schematics/*.schem "$dir/plugins/TotemOfNull/schematics/" || { fail "phase $n: could not copy schematics"; return; }
+    timeout="$LIVE_TIMEOUT"
+  fi
+  if [ "$n" = "15" ]; then
+    # Restart of phase 14's directory: the saved army, session and progress must be restored from disk.
+    timeout="$LIVE_TIMEOUT"
+    [ -f "$dir/plugins/TotemOfNullFunctionalTest/restart-state.txt" ] || fail "phase 15: no restart state written by phase 14 in $dir"
+  fi
   if [ "$n" = "7" ]; then
     timeout="$LIVE_TIMEOUT"
     [ -d "$SERVER_BEHAVIOUR/plugins/TotemOfNull/data" ] || fail "phase 7: no saved data from phase 6 in $SERVER_BEHAVIOUR"
   fi
   echo "$n" > "$plugin_dir/phase"
-  if [ "$n" = "8" ] || [ "$n" = "9" ] || [ "$n" = "10" ] || [ "$n" = "11" ]; then
+  if [ "$n" = "8" ] || [ "$n" = "9" ] || [ "$n" = "10" ] || [ "$n" = "11" ] || [ "$n" = "12" ] || [ "$n" = "13" ] || [ "$n" = "14" ]; then
     rm -rf "$plugin_dir/clients"
   fi
   if needs_client "$n"; then
@@ -203,10 +221,11 @@ run_phase() {
   local pid=$!
   if needs_client "$n"; then
     if wait_for_port; then
-      if [ "$n" = "8" ] || [ "$n" = "9" ] || [ "$n" = "10" ] || [ "$n" = "11" ]; then
+      if [ "$n" = "8" ] || [ "$n" = "9" ] || [ "$n" = "10" ] || [ "$n" = "11" ] || [ "$n" = "12" ] || [ "$n" = "13" ] || [ "$n" = "14" ] || [ "$n" = "15" ]; then
         clients="$MULTI_LEADERS"
         if [ "$n" = "10" ]; then clients="$MULTI_LEADERS $ADMIN_CLIENTS"; fi
         if [ "$n" = "11" ]; then clients="FtLeaderA FtLeaderB"; fi
+        if [ "$n" -ge 12 ]; then clients="FtLeaderA"; fi
         for name in $clients; do
           mkdir -p "$plugin_dir/clients/$name"
           (
@@ -279,7 +298,7 @@ NOT=$(grep -c '|NOT_TESTED|' "$RESULTS" || true)
 TOTAL=$(grep -c '^FT|' "$RESULTS" || true)
 {
   echo "Functional checks: total=$TOTAL PASS=$PASS FAIL=$FAIL NOT_TESTED=$NOT"
-  echo "Phases: $PHASES (phase 4 runs with combat.inter-army-hostility=false; phase 5 runs with a real client; phase 9 runs with void-link-mode=TOTEM_DESTROYED; phase 10 with ADMIN_RECALL; phase 11 is the physical construction run)"
+  echo "Phases: $PHASES (phase 4 runs with combat.inter-army-hostility=false; phase 5 runs with a real client; phase 9 runs with void-link-mode=TOTEM_DESTROYED; phase 10 with ADMIN_RECALL; phase 11 is the physical construction run; phases 12-15 are the construction lifecycle: combat, unavailable builder, restart save, restart restore)"
   echo "Failed checks:"
   grep '|FAIL|' "$RESULTS" || echo "  none"
   echo "NOT_TESTED checks:"
