@@ -139,8 +139,8 @@ class BuildLifecycleTest {
     @Test
     void snapshotKeepsOnlyDurableProgress() {
         BuildTaskQueue q = queueOf(3);
-        BuildTaskQueue.Task done = q.claimNext(UUID.randomUUID()).orElseThrow();
         UUID bot = UUID.randomUUID();
+        BuildTaskQueue.Task done = q.claimNext(bot).orElseThrow();
         q.markInProgress(done, bot);
         q.complete(done, bot);
         BuildTaskQueue.Task claimed = q.claimNext(UUID.randomUUID()).orElseThrow();
