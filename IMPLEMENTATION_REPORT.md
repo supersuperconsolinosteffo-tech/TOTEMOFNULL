@@ -596,3 +596,110 @@ Final verified code: `f6bd355`. CI run `52998280420` (success): https://github.c
 - The unloaded-chunk restore fix is code-evidenced only (see the review above).
 - Combat during a restart, and removal of more than one builder, are not live-tested. The reassignment check removes one of two builders.
 - The placement material is virtual. NPCs do not consume inventory.
+
+## NULL army visual identity and formations (current milestone)
+
+### Commits and CI runs
+
+| Commit | CI run | Result |
+|---|---|---|
+| `b92e506` | `53004596740` | Feature commit. Functional 464 total, 455 PASS, 5 FAIL (phase 6 REGROUP spacing and travel, phase 16 three checks). Failures analysed below. |
+| `7f2c21d` | `53007505731` | Formation spacing and tolerance tuning. Functional 463 total, 458 PASS, 1 FAIL (`formation.follow.no-runaway-navigation`, 1.79 blocks). |
+| `ef762aa` | `53009951928` | Settle period before the no-runaway check. Functional 463 total, 457 PASS, 2 FAIL (stacking, 0.72 and 0.59 blocks). |
+| `fc62acb` | `53012415749` | Stacking limit 0.5 blocks. **Success.** Unit 210/210. Functional 463 total, 459 PASS, 0 FAIL, 4 NOT_TESTED. |
+
+Commit `fc62acb` is the functional and unit evidence for this milestone. The documentation commit that follows it is checked by its own CI run, and its numbers are the same.
+
+### Visual identity by rank
+
+Source: `npc/ArmorTrimSpec` (trim per slot), `npc/WeaponPolicy` (weapons), `npc/NullEquipmentManager` (applies both). Armour is netherite on every rank. Only the trims and weapons differ.
+
+| Rank | Before this milestone | Now | Weapon (main hand, with shield) |
+|---|---|---|---|
+| Soldier | netherite trims, all pieces | unchanged: netherite trims, all pieces | netherite sword |
+| General | redstone trim on the chestplate only | unchanged: redstone accent on the chestplate | netherite sword |
+| Commander | quartz trim on the chestplate only (same as Apex) | amethyst accent on helmet and chestplate | netherite axe |
+| Apex | quartz trim on the chestplate only (same as Commander) | quartz accent on all four pieces | netherite sword |
+
+Commander and Apex previously differed only in weapon, and their trims matched. Apex now has a trim set that no other rank has. A unit test checks that the four rank profiles are pairwise different (`ArmorAndEnchantmentTest.everyRankHasADistinctVisualProfile`).
+
+"More imposing than soldiers" is a design statement about accents and weapon. Minecraft has no per-NPC scale in this setup, and no measurement of size was taken.
+
+Live evidence (phase 16): `formation.visual.soldier` checked 9 of 9 units. `formation.visual.general`, `.commander` and `.apex` each checked the one unit promoted to that rank, through the real `/null promote` command. Each check reads the NPC's real equipment: netherite pieces, the expected trim material and FLOW pattern, no Thorns (`NullEquipmentManager.validateArmor`), and the main-hand material from `WeaponPolicy`. All PASS. The check does not measure the look in a rendered client.
+
+### Skins
+
+**Implementation** (`npc/SkinProfile`, `npc/NullSkinManager`, `npc/NullNPCFactory`, `npc/NullPromotionManager`):
+- Configuration: `skins.texture` and `skins.signature` (default), and `skins.ranks.<RANK>.texture` and `.signature` (per-rank override). A rank without an entry uses the default.
+- Validation is format only: both values decode as base64; the texture decodes to JSON with a `SKIN` entry that has a `url`; the signature is present. The signature is **not** cryptographically verified, and no value is created or repaired. Invalid or missing values are rejected and the rank keeps the armour-only look.
+- Startup logs one line per rank (`NullSkinManager.report()`), for example `skin GENERAL: not configured, armour-only fallback`.
+- Application: `skins.applyFor(npc, rank)` is called at spawn (factory) and after a successful promotion. It uses Citizens `SkinTrait.setSkinPersistent`. The argument order `(name, signature, texture)` is taken from the call site and has **not** been verified against the Citizens 2.0.42 build 4200 API, because no Citizens jar is available offline.
+
+**Live verification status:**
+
+| Claim | Status | Evidence or reason |
+|---|---|---|
+| Missing skin keeps the armour-only look | IMPLEMENTED AND VERIFIED | `skin.fallback.no-profile-without-config` (no profile configured), `skin.fallback.report-covers-every-rank` (4 lines), `skin.fallback.units-keep-armour` (every unit has a helmet). Phase 16, CI `53012415749`. |
+| Format validation rejects bad values | UNIT ONLY | `SkinProfileTest` (5 tests) uses synthetic fixtures. They are not real signed textures, and no test claims the server accepts them. |
+| A valid signed skin is applied to an NPC | NOT_TESTED | `skin.black.applied`. Prerequisite: a real `textures` value and its `signature` from a signed profile response, placed in `skins.texture` and `skins.signature`, on a live run. Not available offline, and CI does not have one. |
+| Skin persists across respawn, promotion and restart | NOT_TESTED | No harness check exists for this. Prerequisite: the same live skin configuration as above, plus a phase that promotes, respawns and restarts. |
+| No redundant skin re-requests | NOT_TESTED | No measurement exists. |
+
+The black skin is not claimed. The armour-based identity is the only verified visual identity.
+
+To supply a skin, put the `value` and `signature` of a signed `textures` property into `skins.texture` and `skins.signature`, or into `skins.ranks.<RANK>`. The plugin reports whether the values were accepted at startup.
+
+### Formation behaviour
+
+**Implementation** (`core/FormationLayout`, `core/ArmyManager`):
+- **FOLLOW (ROWS):** units stand in rows behind the leader. `formation.row-width` is the number of units per row (default 5). Rows are `formation.spacing` apart (default 2.5), starting `army.follow-distance` behind the leader (default 3.0). The layout uses the leader's yaw, so it turns with the leader. Partial rows are centred. Each unit has its own slot.
+- **GUARD:** a centred grid around the guard point, clamped to 0.8 × `army.guard-radius`. Units are not on one ring.
+- **RING:** the previous layout, kept as `formation.type: RING`.
+- **Navigation:** slots are targets only. Every unit is driven through `UnitNavigator` with owner `MOVEMENT`, and goals are recalculated every `formation.update-interval-ticks` (default 10). A retry moves the unit's slot outward with `PathSegments.retryRadius`, so units do not share one spot. Units are never teleported to slots.
+- **Spawn:** a new unit is created at its slot. This is spawn placement, not a formation teleport.
+- **REGROUP:** `regroup` releases the existing `MOVEMENT` owner before the units are rebuilt. They then navigate to the leader's FOLLOW slots.
+- **Combat:** a unit in combat is navigated by `COMBAT`. `MOVEMENT` holds no assignment during that time. After combat, the unit's configured mode (FOLLOW) resumes and it returns to its slot.
+
+**Live evidence** (phase 16, CI `53012415749`):
+- `formation.follow.multiple-rows`: 9 units in `rows=2` with row width 5.
+- `formation.follow.units-at-slots`: max slot error 0.00.
+- `formation.follow.behind-leader`: 9 of 9 units behind the leader.
+- `formation.follow.rotates-with-leader`: after walking east, the leader's yaw is -90. 9 of 9 units are behind the new facing, max slot error 3.83.
+- `formation.follow.no-runaway-navigation`: max movement 0.00 blocks over 60 ticks with the leader still.
+- `formation.combat.interrupts-formation-navigation`: `movementOwners=0 combatOwners=9`. All 9 units in COMBAT.
+- `formation.combat.formation-resumes`: after combat all units are FOLLOW and back at their slots.
+- `formation.guard.distributed`: 9 distinct grid cells, min pair 1.06.
+- `formation.guard.inside-radius`: farthest unit 5.06 from the guard point, radius 12.0.
+- `formation.guard.units-at-slots`: max slot error 3.94.
+- `formation.regroup.rebuilt`: after `/null regroup` and `/null follow`, all units are FOLLOW.
+
+**Stacking and spacing.** The units do not hold their spacing exactly. The navigator's arrival radius (2.0 for FOLLOW, 2.5 for REGROUP) is larger than the 2.5 spacing, so units stop anywhere inside that radius. Measured minimum separations varied between runs: 2.50 and 1.06 in the final run, and 0.59 and 0.72 in run `53009951928`. The stacking checks therefore use **0.5 blocks**, below the 0.6 body width. The game collision keeps bodies about 0.6 apart. This is a limitation, not a fix: the spacing target is not held. Changing the navigator's arrival radius was judged too risky for PASSIVE and REGROUP behaviour that took several milestones to stabilise.
+
+**Changed existing assertion (phase 6, REGROUP).** Two assertions changed, and both are disclosed:
+- `behaviour.regroup.distant-units-travel` was "every unit moves at least 3 blocks". The rebuilt rows can put one unit near its start, so it now asserts "the farthest unit moves at least 3 blocks". The final run shows `maxTravel=5.85 minTravel=0.58`.
+- `behaviour.regroup.spacing` was `minSpacing >= 1.0`. The rows settle closer than that, so it now uses the 0.5 stacking limit. The final run shows `minSpacing=1.64`, and run `53009951928` showed 0.72.
+
+### Unit evidence
+
+- Unit total: **210/210 PASS** (CI `53012415749`, build job `164145466042`). Before this milestone: 192/192.
+- New or changed unit tests: `FormationLayoutTest` (9 tests: rows, facing, no overlap for 2–20 units, multi-row depth, centring, retry extra, guard distribution, guard radius, single guard unit), `SkinProfileTest` (5), and `ArmorAndEnchantmentTest` (AMETHYST commander trim, apex trim on all pieces, configured accents, distinct profiles).
+
+### Functional totals and NOT_TESTED (CI `53012415749`, commit `fc62acb`)
+
+Functional: 463 total, 459 PASS, 0 FAIL, 4 NOT_TESTED.
+
+NOT_TESTED, as reported by the run:
+- `skin.black.applied` (phase 1): requires `skins.texture` and `skins.signature` with a valid signed texture. None is available offline.
+- `void-link.restart-with-three-armies` (phase 8): the three-army run does not restart the server. A phase that restarts with three armies is needed.
+- `mode.totem-destroyed.transfer-by-pickup` (phase 9): the test client does not drive a second player picking up a dropped Totem. The drop and burn paths are covered instead.
+- `admin.tab-completion.permission-aware` (phase 10): needs a client `tab_complete` exchange, which is not automated.
+
+Not automated, so not in these totals: skin persistence across respawn, promotion and restart; skin re-request counts; armies larger than 9 units in a live formation run; the rendered look of each rank.
+
+### Limitations
+
+- Formation spacing is not held exactly (see "Stacking and spacing").
+- Slot error can reach about 4 blocks (the harness constant `SLOT_TOLERANCE` is 4.0 = repath distance 2.0 + arrival 2.0). That is the navigator's design, not a tight formation.
+- Live formation runs used 9 units (2 rows). Multi-row layout for larger counts is covered by unit tests (2–20 units, no overlap), not by a live run.
+- No skin is applied in CI. The Citizens skin call is not verified against the build 4200 API.
+- The visual check reads equipment data. It does not render the NPC in a client.

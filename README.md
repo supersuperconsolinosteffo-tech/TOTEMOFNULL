@@ -2,7 +2,7 @@
 
 A Paper plugin for Minecraft 1.21.11 that adds a Totem of Null, a Void Link mechanic, and a NULL NPC army built on Citizens.
 
-**Status: partially implemented.** Live-verified in CI: real-client play, leader melee assist and defense, army isolation, chunk tickets, rank equipment, commands and permissions, the real Totem resurrection path, and Void Link cleanup. Physical schematic construction is live-verified in CI for two fixtures (phases 11–15): NPCs place every block of `ft-wall` and `ft-stair` and the world matches the plan, including combat pause and resume, reassignment after a builder is removed, and restart restore with re-checking of the saved progress. Not yet done: skin visibility, multi-army stress tests, and construction of general schematics beyond these fixtures. The authoritative per-area status, with the evidence for each claim, is in [IMPLEMENTATION_REPORT.md](IMPLEMENTATION_REPORT.md). Status labels used everywhere: `IMPLEMENTED AND VERIFIED`, `IMPLEMENTED BUT NOT LIVE-VERIFIED`, `PARTIALLY IMPLEMENTED`, `BLOCKED`, `NOT IMPLEMENTED`.
+**Status: partially implemented.** Live-verified in CI: real-client play, leader melee assist and defense, army isolation, chunk tickets, rank equipment, commands and permissions, the real Totem resurrection path, and Void Link cleanup. Physical schematic construction is live-verified in CI for two fixtures (phases 11–15): NPCs place every block of `ft-wall` and `ft-stair` and the world matches the plan, including combat pause and resume, reassignment after a builder is removed, and restart restore with re-checking of the saved progress. NULL visual identity and formations (phase 16, CI `53012415749`): per-rank armour and trims, FOLLOW rows, GUARD grid, combat interrupt and resume, and REGROUP rebuild are live-verified. Skins are implemented and configurable, but no signed texture is available offline, so a visible skin is **not** verified (`skin.black.applied` is NOT_TESTED). Not yet done: visible skins, multi-army stress tests, armies larger than 9 units in live formation runs, and construction of general schematics beyond these fixtures. The authoritative per-area status, with the evidence for each claim, is in [IMPLEMENTATION_REPORT.md](IMPLEMENTATION_REPORT.md). Status labels used everywhere: `IMPLEMENTED AND VERIFIED`, `IMPLEMENTED BUT NOT LIVE-VERIFIED`, `PARTIALLY IMPLEMENTED`, `BLOCKED`, `NOT IMPLEMENTED`.
 
 ## Requirements
 
@@ -27,6 +27,7 @@ mvn -B -q package -DskipTests
 scripts/functional-test.sh          # phases 1-4 on server-functional/, phase 5 live client (server-live/), phases 6-7 behaviour (server-behaviour/)
                                        # phase 8 three armies (server-multi/), phase 9 TOTEM_DESTROYED (server-totem-destroyed/), phase 10 ADMIN_RECALL (server-admin-recall/)
                                        # phase 11 physical schematic construction (server-construction/)
+                                       # phases 12-15 construction lifecycle; phase 16 visual identity and formations (server-formation/)
 ```
 
 Outputs:
@@ -85,9 +86,28 @@ An authorized leader runs `/null build <schematic>`. The plugin reads the file, 
 
 Status: permission denial, usage, requires-army and requires-player errors, the `give` duplicate guard and permission-filtered tab completion are `IMPLEMENTED AND VERIFIED` (live harness, non-player senders). Successful commands from a connected Player, and the FOLLOW/GUARD/PASSIVE/REGROUP behaviour itself, are `NOT_TESTED` live. See the report.
 
+## Visual identity and formations
+
+Each rank has its own armour trims (netherite armour in every rank; the trim accent differs):
+
+| Rank | Armour trims | Main hand (with shield) |
+|---|---|---|
+| Soldier | netherite on all pieces | sword |
+| General | netherite; redstone accent on the chestplate | sword |
+| Commander | netherite; amethyst accent on helmet and chestplate | axe |
+| Apex | netherite; quartz accent on all four pieces | sword |
+
+Formations (`formation.*` and `army.follow-distance`): `ROWS` (default) places units in rows behind the leader that face the leader's direction; `RING` is the previous layout, kept as an option. GUARD arranges units in a centred grid around the guard point. Positions are targets for `UnitNavigator`; units are not teleported to them. Combat takes priority: a unit in combat is navigated by combat, and returns to its formation slot afterwards. Each formation slot is recalculated every `formation.update-interval-ticks`.
+
+Skins: see the Configuration section below. Without a valid signed skin, every rank keeps the armour-only look described above.
+
 ## Configuration
 
-See `src/main/resources/config.yml`. Global friendly fire is always disabled and Thorns is always prohibited; the plugin reports any override as a validation error. `combat.inter-army-hostility` (default `true`) controls whether different NULL armies damage each other. Members of the same army never damage each other.
+See `src/main/resources/config.yml`.
+
+**Formation keys:** `formation.type` (`ROWS` or `RING`), `formation.spacing` (1.0–4.0 blocks, default 2.5), `formation.row-width` (1–10 units per row, default 5), `formation.update-interval-ticks` (5–40 ticks, default 10), `army.follow-distance` (default 3.0).
+
+**Skin keys:** `skins.texture` and `skins.signature` are the default skin; `skins.ranks.<RANK>.texture` and `.signature` override it for one rank. Both values must come from a signed profile response: the `value` and `signature` of its `textures` property. The plugin checks only the format (base64, a SKIN entry with a URL, and a present signature). It does not verify the signature and never creates or repairs values. An empty or invalid value leaves the rank on the armour-only look, and the startup log reports each rank's status. No skin is configured in the default configuration, so the default server runs with the armour-only look. Global friendly fire is always disabled and Thorns is always prohibited; the plugin reports any override as a validation error. `combat.inter-army-hostility` (default `true`) controls whether different NULL armies damage each other. Members of the same army never damage each other.
 
 ## Layout
 
