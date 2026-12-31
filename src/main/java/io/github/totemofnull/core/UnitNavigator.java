@@ -19,10 +19,12 @@ import java.util.logging.Logger;
  * when the unit's current activity belongs to another owner. A handover to a different owner cancels the previous
  * path first, so no NPC carries a stale destination into a new activity.
  *
- * <p>Teleporting is disabled for every NPC this class drives. Citizens' default stuck action teleports an NPC onto its
- * target whenever a navigation is cancelled as STUCK, and it cancels as STUCK when the target is farther than its
- * pathfinding range. Disabling that action turns a stuck path into an ordinary failed path. Long walks are split into
- * waypoints (see {@link PathSegments}) so that such a cancellation does not happen in normal movement.
+ * <p>Teleporting is disabled for every NPC this class drives. Citizens' stuck action can teleport an NPC onto its
+ * target when a navigation is cancelled as STUCK (the master-branch default is TeleportStuckAction). On the pinned
+ * build (2.0.42-b4200) a fresh NPC reads its default stuck action as null, and no teleport was observed in the live
+ * navigation probes, so this setting is a defence in depth rather than a fix for an observed teleport. It is applied
+ * before every command this class issues, and the functional harness checks that it survives re-targeting. Long walks
+ * are also split into waypoints (see {@link PathSegments}), which keeps each segment within the pathfinding range.
  *
  * <p>A stalled or ended path is retried a bounded number of times, then the unit holds until its goal moves by
  * {@link #REARM_DISTANCE}, or until {@link #REARM_TICKS} have passed. Main thread only.
@@ -277,8 +279,9 @@ public final class UnitNavigator {
     }
 
     /**
-     * Citizens' default stuck action teleports the NPC onto its target. A unit driven by this class never teleports:
-     * a stuck navigation ends, and the failed path is handled by {@link PathProgress} and the bounded retry above.
+     * Disables Citizens' stuck action for the NPC's default parameters, which every {@code setTarget} call uses. A
+     * stuck navigation then ends instead of teleporting the NPC; the failed path is handled by {@link PathProgress}
+     * and the bounded retry above. This is defence in depth on b4200 (see the class comment).
      */
     private static void noTeleport(NPC npc) {
         npc.getNavigator().getDefaultParameters().stuckAction(null);
