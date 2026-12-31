@@ -137,7 +137,11 @@ public final class PluginSettings {
         this.maxSchematicBytes = Math.max(1, c.getLong("building.max-schematic-bytes", 16L * 1024 * 1024));
 
         this.curseOfVanishing = c.getBoolean("totem.curse-of-vanishing", true);
-        this.voidLinkMode = parseMode(c.getString("totem.void-link-mode", "ACTIVATION_ONLY"), errors);
+        VoidLinkMode.Resolution modeChoice = VoidLinkMode.resolve(c.getString(VoidLinkMode.CONFIG_PATH, null));
+        this.voidLinkMode = modeChoice.mode();
+        if (!modeChoice.valid()) {
+            errors.add(modeChoice.error());
+        }
         this.uniquePerWorld = c.getBoolean("totem.unique-per-world", false);
 
         this.voidLinkParticles = c.getBoolean("effects.void-link-particles", true);
@@ -184,14 +188,5 @@ public final class PluginSettings {
             return def;
         }
         return v;
-    }
-
-    private static VoidLinkMode parseMode(String raw, List<String> errors) {
-        try {
-            return VoidLinkMode.valueOf(raw.toUpperCase(Locale.ROOT));
-        } catch (IllegalArgumentException ex) {
-            errors.add("totem.void-link-mode must be ACTIVATION_ONLY, TOTEM_DESTROYED or ADMIN_RECALL; using ACTIVATION_ONLY.");
-            return VoidLinkMode.ACTIVATION_ONLY;
-        }
     }
 }

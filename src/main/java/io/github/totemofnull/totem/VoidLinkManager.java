@@ -35,6 +35,13 @@ public final class VoidLinkManager {
      * @return the number of NULL units removed
      */
     public int trigger(Army army, String reason) {
+        // Idempotency: an army that is no longer registered has already been voided. A duplicate trigger does nothing,
+        // so it cannot remove units twice or release chunk tickets twice.
+        if (armies.army(army.id()).isEmpty()) {
+            plugin.getLogger().log(Level.FINE, "Void Link for army {0} skipped: it is no longer registered ({1})",
+                    new Object[]{army.id(), reason});
+            return 0;
+        }
         plugin.getLogger().log(Level.INFO, "Void Link triggered for army {0}: {1}", new Object[]{army.id(), reason});
         java.util.List<Location> positions = new java.util.ArrayList<>();
         for (var bot : army.bots()) {

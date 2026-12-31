@@ -62,7 +62,7 @@ These need a player client on a disposable world and are not verified by the har
 
 - Commands not yet automated: `follow`, `guard`, `passive`, `regroup`, `promote`, `killall`, `build` as a connected player.
 - Combat against other armies with a connected leader, and PASSIVE behaviour.
-- Totem activation modes TOTEM_DESTROYED and ADMIN_RECALL.
+- Totem activation modes TOTEM_DESTROYED and ADMIN_RECALL: implemented and unit-tested; live phases not yet added (NOT_TESTED).
 - Skins: set `skins.texture` and `skins.signature` to a valid signed texture, then check the NPCs visually.
 
 ## Commands and permissions
