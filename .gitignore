@@ -21,3 +21,4 @@ build.log
 scripts/ci/test-player/node_modules/
 server-live/
 server-behaviour/
+server-construction/

@@ -408,6 +408,10 @@ public final class TotemOfNullPlugin extends JavaPlugin {
         return commandExecutor;
     }
 
+    public BuildManager builds() {
+        return builds;
+    }
+
     public ChunkTicketManager tickets() {
         return tickets;
     }

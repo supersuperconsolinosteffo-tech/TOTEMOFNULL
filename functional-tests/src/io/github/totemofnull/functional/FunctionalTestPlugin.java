@@ -38,6 +38,8 @@ import org.bukkit.damage.DamageSource;
 import org.bukkit.damage.DamageType;
 import org.bukkit.scheduler.BukkitRunnable;
 import io.github.totemofnull.core.ChunkTicketManager;
+import io.github.totemofnull.construction.BuildSession;
+import io.github.totemofnull.construction.BuildTaskQueue;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.Optional;
@@ -191,6 +193,10 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 }
                 case 10 -> {
                     phaseAdminRecall();
+                    return;
+                }
+                case 11 -> {
+                    phaseConstruction();
                     return;
                 }
                 default -> check("phase.known", false, "unknown phase " + phase);
@@ -3628,4 +3634,382 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 "npcsGone=" + npcsGone);
     }
 
+
+    // ---------------------------------------------------------------- phase 11: physical construction
+
+    private static final String BUILD_A = "FtLeaderA";
+    private static final String BUILD_B = "FtLeaderB";
+    /** Leader feet columns for the two construction sites. 80 blocks apart, so the footprints never touch. */
+    private static final int SITE_A_X = 400;
+    private static final int SITE_A_Z = 0;
+    private static final int SITE_B_X = 400;
+    private static final int SITE_B_Z = 80;
+    /** Third site for the cancel build, so it never overlaps the stair build at site B. */
+    private static final int SITE_C_X = 500;
+    /** Vanilla reach from the eyes. Every placement must be within this distance of the block centre. */
+    private static final double BUILD_REACH = 4.5;
+
+    private BuildSession wallSession;
+    private BuildSession stairSession;
+    private BuildSession towerSession;
+    private Army buildArmyA;
+    private Army buildArmyB;
+    private Location siteA;
+    private Location siteB;
+    private int placedAtPause;
+    private int placedAtCancel;
+
+    private void phaseConstruction() throws IOException {
+        List<String> clients = List.of(BUILD_A, BUILD_B);
+        phaseActivationMode(clients, VoidLinkMode.ACTIVATION_ONLY,
+                () -> runBuildSteps(constructionSteps(clients), 0, () -> finishConstruction(clients)));
+    }
+
+    private static String worldState(World world, int x, int y, int z) {
+        return world.getBlockAt(x, y, z).getBlockData().getAsString();
+    }
+
+    private static String canonicalState(String state) {
+        return Bukkit.createBlockData(state).getAsString();
+    }
+
+    private static String tail(String text) {
+        return text == null ? "null" : text.length() > 300 ? text.substring(text.length() - 300) : text;
+    }
+
+    private void runBuildSteps(List<Consumer<Runnable>> steps, int index, Runnable done) {
+        if (index == steps.size()) {
+            done.run();
+            return;
+        }
+        steps.get(index).accept(() -> runBuildSteps(steps, index + 1, done));
+    }
+
+    /** Sends a chat command as the client and checks that the reply contains the needle. */
+    private void expectReply(String client, String command, String needle, String checkName, Runnable next) {
+        clientSays(client, command, ack -> clientMessages(client, text -> {
+            check(checkName, text.contains(needle), "needle='" + needle + "' reply=" + tail(text));
+            next.run();
+        }));
+    }
+
+    private boolean sessionPresent(Army army) {
+        return army != null && host.builds().session(army.id()).isPresent();
+    }
+
+    /** Levels a stone platform beside the leader's column and clears the air above it. Returns the leader's feet spot. */
+    private Location prepareSite(int x0, int z0) {
+        World world = Bukkit.getWorlds().get(0);
+        int feet = world.getHighestBlockYAt(x0, z0) + 1;
+        for (int x = x0 - 2; x <= x0 + 8; x++) {
+            for (int z = z0 + 1; z <= z0 + 7; z++) {
+                world.getBlockAt(x, feet - 1, z).setType(Material.STONE, false);
+                for (int y = feet; y <= feet + 5; y++) {
+                    world.getBlockAt(x, y, z).setType(Material.AIR, false);
+                }
+            }
+        }
+        return new Location(world, x0 + 0.5, feet, z0 + 0.5, 0f, 0f);
+    }
+
+    /** Spawns the army through the real chat command. Records the army of each leader. */
+    private void spawnUnits(String client, int count, Runnable next) {
+        Player leader = player(client);
+        clientSays(client, "/null spawn " + count + " soldier", ack -> waitTicks(
+                () -> armyOf(leader).map(a -> a.bots().size() == count).orElse(false), 600, () -> {
+                    Optional<Army> army = armyOf(leader);
+                    check("construction.spawn." + client, army.isPresent() && army.get().bots().size() == count,
+                            army.map(a -> armyEvidence(client, a)).orElse("no army for " + client));
+                    if (army.isEmpty()) {
+                        finishSuite();
+                        return;
+                    }
+                    if (client.equals(BUILD_A)) {
+                        buildArmyA = army.get();
+                    } else {
+                        buildArmyB = army.get();
+                    }
+                    next.run();
+                }));
+    }
+
+    private List<Consumer<Runnable>> constructionSteps(List<String> clients) {
+        List<Consumer<Runnable>> steps = new ArrayList<>();
+        steps.add(next -> {
+            Player a = player(BUILD_A);
+            Player b = player(BUILD_B);
+            a.setOp(true);
+            b.setOp(true);
+            siteA = prepareSite(SITE_A_X, SITE_A_Z);
+            siteB = prepareSite(SITE_B_X, SITE_B_Z);
+            a.teleport(siteA);
+            b.teleport(siteB);
+            next.run();
+        });
+        steps.add(next -> spawnUnits(BUILD_A, 2, next));
+        steps.add(next -> spawnUnits(BUILD_B, 1, next));
+
+        // Rejections: each one leaves no session behind.
+        steps.add(next -> expectReply(BUILD_A, "/null build ft-bad-block",
+                "cannot place these block states: minecraft:not_a_real_block", "construction.reject.unknown-block", next));
+        steps.add(next -> expectReply(BUILD_A, "/null build ft-bad-version", "Unsupported Sponge schematic version 1",
+                "construction.reject.bad-version", next));
+        steps.add(next -> expectReply(BUILD_A, "/null build ../evil", "Invalid schematic name",
+                "construction.reject.path-traversal", next));
+        steps.add(next -> expectReply(BUILD_A, "/null build ft-missing", "No schematic named 'ft-missing'",
+                "construction.reject.missing-file", next));
+        steps.add(next -> {
+            check("construction.reject.no-session-left", !sessionPresent(buildArmyA) && !sessionPresent(buildArmyB),
+                    "sessionA=" + sessionPresent(buildArmyA) + " sessionB=" + sessionPresent(buildArmyB));
+            next.run();
+        });
+
+        // Two armies start builds at the same time. Army A has two builders, army B has one.
+        steps.add(next -> clientSays(BUILD_A, "/null build ft-wall", ack -> waitTicks(
+                () -> sessionPresent(buildArmyA), 400, () -> {
+                    wallSession = host.builds().session(buildArmyA.id()).orElse(null);
+                    check("construction.start.wall", wallSession != null && wallSession.totalPlanned() == 24,
+                            wallSession == null ? "no session; ack=" + tail(ack.detail())
+                                    : "total=" + wallSession.totalPlanned() + " skippedAir=" + wallSession.skippedAir());
+                    next.run();
+                })));
+        steps.add(next -> clientSays(BUILD_B, "/null build ft-stair 0", ack -> waitTicks(
+                () -> sessionPresent(buildArmyB), 400, () -> {
+                    stairSession = host.builds().session(buildArmyB.id()).orElse(null);
+                    boolean both = stairSession != null && sessionPresent(buildArmyA) && sessionPresent(buildArmyB);
+                    check("construction.concurrent.two-armies-building", both && stairSession.totalPlanned() == 3,
+                            "stairTotal=" + (stairSession == null ? -1 : stairSession.totalPlanned())
+                                    + " wallRunning=" + sessionPresent(buildArmyA)
+                                    + " ack=" + tail(ack.detail()));
+                    next.run();
+                })));
+        steps.add(next -> expectReply(BUILD_A, "/null build ft-wall", "already has an active build",
+                "construction.duplicate.second-build-refused", next));
+        steps.add(next -> expectReply(BUILD_A, "/null build status", "Build 'ft-wall'",
+                "construction.status.reports-progress", next));
+
+        // Pause: no progress while paused; builders show BUILD_PAUSED.
+        steps.add(next -> expectReply(BUILD_A, "/null build pause", "Construction paused",
+                "construction.pause.accepted", next));
+        steps.add(next -> waitTicks(() -> wallSession != null && wallSession.paused(), 200, () -> {
+            placedAtPause = wallSession == null ? -1 : wallSession.placed();
+            check("construction.pause.session-paused", wallSession != null && wallSession.paused(),
+                    "placed=" + placedAtPause + " total=" + (wallSession == null ? -1 : wallSession.totalPlanned()));
+            next.run();
+        }));
+        steps.add(next -> waitTicks(() -> false, 100, () -> {
+            int after = wallSession == null ? -2 : wallSession.placed();
+            boolean paused = buildArmyA.bots().stream().allMatch(b -> b.state() == BotState.BUILD_PAUSED);
+            check("construction.pause.no-progress-while-paused", after == placedAtPause,
+                    "before=" + placedAtPause + " after=" + after);
+            check("construction.pause.builders-show-paused", paused, "states=" + buildArmyA.bots().stream()
+                    .map(b -> b.state().name()).toList());
+            next.run();
+        }));
+        steps.add(next -> expectReply(BUILD_A, "/null build resume", "resumed",
+                "construction.resume.accepted", next));
+        steps.add(next -> waitTicks(() -> wallSession != null && (wallSession.placed() > placedAtPause
+                || !sessionPresent(buildArmyA)), 600, () -> {
+            check("construction.resume.progresses", wallSession != null && (wallSession.placed() > placedAtPause
+                    || !sessionPresent(buildArmyA)), "placedAtPause=" + placedAtPause + " now="
+                    + (wallSession == null ? -1 : wallSession.placed()));
+            next.run();
+        }));
+
+        // Both builds run to completion without any manual help.
+        steps.add(next -> waitTicks(() -> !sessionPresent(buildArmyA), 3000, () -> {
+            check("construction.finish.wall", wallSession != null && !sessionPresent(buildArmyA)
+                    && wallSession.queue().isFinished(), "placed=" + (wallSession == null ? -1 : wallSession.placed()));
+            next.run();
+        }));
+        steps.add(next -> waitTicks(() -> !sessionPresent(buildArmyB), 3000, () -> {
+            check("construction.finish.stair", stairSession != null && !sessionPresent(buildArmyB)
+                    && stairSession.queue().isFinished(), "placed=" + (stairSession == null ? -1 : stairSession.placed()));
+            next.run();
+        }));
+        steps.add(next -> {
+            verifyBuild("wall", wallSession, buildArmyA, 2);
+            verifyWallOrientation(wallSession);
+            next.run();
+        });
+        steps.add(next -> {
+            verifyBuild("stair", stairSession, buildArmyB, 1);
+            verifyStairOrientation(stairSession);
+            next.run();
+        });
+
+        // Cancel: army B builds the tower. Army A cannot see or touch that build.
+        steps.add(next -> {
+            player(BUILD_B).teleport(prepareSite(SITE_C_X, 0));
+            next.run();
+        });
+        steps.add(next -> clientSays(BUILD_B, "/null build ft-tower", ack -> waitTicks(
+                () -> sessionPresent(buildArmyB), 400, () -> {
+                    towerSession = host.builds().session(buildArmyB.id()).orElse(null);
+                    check("construction.start.tower", towerSession != null && towerSession.totalPlanned() == 54,
+                            "total=" + (towerSession == null ? -1 : towerSession.totalPlanned()));
+                    next.run();
+                })));
+        steps.add(next -> expectReply(BUILD_A, "/null build status", "No active build",
+                "construction.isolation.army-a-sees-no-build", next));
+        steps.add(next -> expectReply(BUILD_A, "/null build cancel", "No build is active",
+                "construction.isolation.army-a-cannot-cancel-b", next));
+        steps.add(next -> waitTicks(() -> towerSession != null && towerSession.placed() >= 3, 1200, () -> {
+            check("construction.tower.progress-before-cancel", towerSession != null && towerSession.placed() >= 3,
+                    "placed=" + (towerSession == null ? -1 : towerSession.placed()));
+            next.run();
+        }));
+        steps.add(next -> expectReply(BUILD_B, "/null build cancel", "Construction cancelled",
+                "construction.cancel.accepted", () -> {
+                    placedAtCancel = towerSession == null ? -1 : towerSession.placed();
+                    next.run();
+                }));
+        steps.add(next -> waitTicks(() -> false, 100, () -> {
+            BuildTaskQueue q = towerSession == null ? null : towerSession.queue();
+            check("construction.cancel.session-removed", !sessionPresent(buildArmyB), "present=" + sessionPresent(buildArmyB));
+            check("construction.cancel.partial", q != null && placedAtCancel > 0 && placedAtCancel < 54,
+                    "placed=" + placedAtCancel + " of 54");
+            check("construction.cancel.no-placement-after-cancel", q != null && towerSession.placed() == placedAtCancel,
+                    "placedAtCancel=" + placedAtCancel + " now=" + (towerSession == null ? -1 : towerSession.placed()));
+            check("construction.cancel.no-claims-left", q != null && q.count(BuildTaskQueue.Status.CLAIMED) == 0
+                    && q.count(BuildTaskQueue.Status.IN_PROGRESS) == 0, "claims released");
+            boolean unplaced = q != null && q.tasks().stream().filter(t -> t.status() != BuildTaskQueue.Status.COMPLETED)
+                    .allMatch(t -> worldState(towerSession.origin().getWorld(), t.x(), t.y(), t.z()).equals("minecraft:air"));
+            check("construction.cancel.unfinished-cells-stay-air", unplaced, "pending cells not placed");
+            boolean returned = buildArmyB.bots().stream().allMatch(b -> b.state() == b.mode());
+            check("construction.cancel.builder-returned-to-mode", returned, "states=" + buildArmyB.bots().stream()
+                    .map(b -> b.state().name() + "/" + b.mode().name()).toList());
+            next.run();
+        }));
+        steps.add(next -> {
+            verifyBuild("wall-after-cancel", wallSession, buildArmyA, 2);
+            next.run();
+        });
+
+        // Not automated in this phase: each needs a prerequisite that the harness cannot create on this server.
+        steps.add(next -> {
+            notTested("construction.combat.pause-and-resume", "not automated: needs a hostile to attack a builder during "
+                    + "a running build. Required: a scripted zombie attack in this phase, checking BUILD is interrupted "
+                    + "and resumes after combat");
+            notTested("construction.restart.restore", "not automated: needs a second server run on the same data "
+                    + "directory with an unfinished build. Required: a restart phase that re-checks every completed block "
+                    + "and does not re-place it");
+            notTested("construction.reassign.unavailable-npc", "not automated: needs one builder removed while the other "
+                    + "keeps building. Required: a removal step through the regular path and a check that the removed "
+                    + "builder's claim returns to the queue");
+            next.run();
+        });
+        return steps;
+    }
+
+    /**
+     * Compares the world with the plan, one block at a time. The wall needs both builders, so the cooperation check
+     * requires both bots to have placed blocks.
+     */
+    private void verifyBuild(String label, BuildSession s, Army army, int expectedBuilders) {
+        if (s == null || army == null) {
+            check("construction." + label + ".session-available", false, "no session");
+            return;
+        }
+        World world = s.origin().getWorld();
+        List<BuildTaskQueue.Task> tasks = s.queue().tasks();
+        int mismatches = 0;
+        int incomplete = 0;
+        StringBuilder bad = new StringBuilder();
+        for (BuildTaskQueue.Task t : tasks) {
+            if (t.status() != BuildTaskQueue.Status.COMPLETED) {
+                incomplete++;
+            }
+            String actual = worldState(world, t.x(), t.y(), t.z());
+            if (!actual.equals(canonicalState(t.blockData()))) {
+                mismatches++;
+                if (bad.length() < 200) {
+                    bad.append(t.x()).append(',').append(t.y()).append(',').append(t.z()).append(' ');
+                }
+            }
+        }
+        check("construction." + label + ".world-matches-plan", incomplete == 0 && mismatches == 0,
+                "tasks=" + tasks.size() + " incomplete=" + incomplete + " mismatches=" + mismatches + " " + bad);
+        List<BuildSession.Placement> placements = s.placements();
+        long distinctTasks = placements.stream().map(BuildSession.Placement::taskIndex).distinct().count();
+        check("construction." + label + ".no-duplicate-assignment", distinctTasks == placements.size(),
+                "placements=" + placements.size() + " distinctTasks=" + distinctTasks);
+        Set<UUID> botIds = new HashSet<>();
+        for (Bot b : army.bots()) {
+            botIds.add(b.id());
+        }
+        boolean allByArmy = placements.stream().allMatch(p -> botIds.contains(p.bot()));
+        int completed = s.queue().count(BuildTaskQueue.Status.COMPLETED);
+        check("construction." + label + ".placed-by-npc-tasks",
+                placements.size() == s.placed() && allByArmy && completed == s.placed() + s.verifiedExisting() + s.skipped(),
+                "placements=" + placements.size() + " placed=" + s.placed() + " completed=" + completed
+                        + " verifiedExisting=" + s.verifiedExisting() + " allByArmy=" + allByArmy);
+        double maxDistance = placements.stream().mapToDouble(BuildSession.Placement::distance).max().orElse(-1);
+        check("construction." + label + ".placed-within-reach", !placements.isEmpty() && maxDistance <= BUILD_REACH,
+                "maxDistance=" + String.format("%.2f", maxDistance) + " limit=" + BUILD_REACH);
+        Map<UUID, Integer> by = s.builtBy();
+        check("construction." + label + ".cooperation", by.size() == expectedBuilders && by.values().stream().allMatch(v -> v > 0),
+                "builders=" + by.size() + " expected=" + expectedBuilders + " counts=" + by.values());
+    }
+
+    /** Facing, axis, slab type and stairs half must be exactly the schematic's values after the build. */
+    private void verifyWallOrientation(BuildSession s) {
+        if (s == null) {
+            check("construction.wall.orientation-preserved", false, "no session");
+            return;
+        }
+        World world = s.origin().getWorld();
+        int ox = s.origin().getBlockX();
+        int oy = s.origin().getBlockY();
+        int oz = s.origin().getBlockZ();
+        String[][] expected = {
+                {"2", "1", "0", "minecraft:oak_stairs[facing=east,half=bottom]"},
+                {"3", "1", "0", "minecraft:oak_stairs[facing=west,half=bottom]"},
+                {"0", "1", "0", "minecraft:oak_log[axis=x]"},
+                {"1", "1", "0", "minecraft:oak_log[axis=z]"},
+                {"5", "1", "0", "minecraft:oak_log[axis=y]"},
+                {"0", "2", "0", "minecraft:stone_brick_slab[type=top]"},
+        };
+        StringBuilder detail = new StringBuilder();
+        boolean ok = true;
+        for (String[] e : expected) {
+            int x = ox + Integer.parseInt(e[0]);
+            int y = oy + Integer.parseInt(e[1]);
+            int z = oz + Integer.parseInt(e[2]);
+            String want = canonicalState(e[3]);
+            String got = worldState(world, x, y, z);
+            if (!want.equals(got)) {
+                ok = false;
+            }
+            detail.append(e[0]).append(',').append(e[1]).append(',').append(e[2]).append('=').append(got).append(' ');
+        }
+        check("construction.wall.orientation-preserved", ok, detail.toString());
+    }
+
+    private void verifyStairOrientation(BuildSession s) {
+        if (s == null) {
+            check("construction.stair.orientation-preserved", false, "no session");
+            return;
+        }
+        World world = s.origin().getWorld();
+        int ox = s.origin().getBlockX();
+        int oy = s.origin().getBlockY();
+        int oz = s.origin().getBlockZ();
+        String got = worldState(world, ox, oy + 1, oz);
+        String want = canonicalState("minecraft:oak_stairs[facing=north,half=bottom]");
+        check("construction.stair.orientation-preserved", want.equals(got), "want=" + want + " got=" + got);
+    }
+
+    /** Ends the phase: removes the armies through the normal path, checks that nothing is left, then quits the clients. */
+    private void finishConstruction(List<String> clients) {
+        for (Army army : new ArrayList<>(host.armies().armies())) {
+            host.armies().destroyArmy(army);
+        }
+        check("construction.cleanup.no-sessions", host.builds().sessions().isEmpty(),
+                "sessions=" + host.builds().sessions().size());
+        boolean held = (buildArmyA != null && host.tickets().holds(buildArmyA.id()))
+                || (buildArmyB != null && host.tickets().holds(buildArmyB.id()));
+        check("construction.cleanup.tickets-released", !held, "held=" + held);
+        finishModeScenario(clients);
+    }
 }
