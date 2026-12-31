@@ -51,6 +51,7 @@ import org.bukkit.event.entity.EntityResurrectEvent;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Set;
 import org.bukkit.command.CommandSender;
@@ -2366,6 +2367,13 @@ public final class FunctionalTestPlugin extends JavaPlugin {
 
     /** Per-unit events while the PASSIVE walk window runs: a unit moving more than 0.3 blocks, with its context. */
     private final List<String> passiveEvents = new ArrayList<>();
+    /**
+     * Units that began to move while the leader's body was within {@link #PASSIVE_CONTACT_DISTANCE} of them. The
+     * leader walks through the army during this window, and players push living entities, so such a displacement is
+     * physical contact. It is reported and excluded from the hold bound; any other displacement still counts.
+     */
+    private final Set<UUID> passiveContactUnits = new HashSet<>();
+    private static final double PASSIVE_CONTACT_DISTANCE = 1.0;
     private org.bukkit.scheduler.BukkitTask passiveSampler;
 
     /**
@@ -2374,6 +2382,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
      */
     private void startPassiveSampler() {
         passiveEvents.clear();
+        passiveContactUnits.clear();
         Map<UUID, Location> pp = castMap("pp");
         Set<UUID> flagged = new HashSet<>();
         passiveSampler = new BukkitRunnable() {
@@ -2398,8 +2407,13 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                     double disp = at.distance(pp.get(bot.id()));
                     if (disp > 0.3) {
                         flagged.add(bot.id());
+                        boolean contact = leaderAt != null && at.distance(leaderAt) <= PASSIVE_CONTACT_DISTANCE;
+                        if (contact) {
+                            passiveContactUnits.add(bot.id());
+                        }
                         passiveEvents.add("t=" + tick + " unit" + index + " disp=" + fmt(disp)
                                 + " leaderDist=" + (leaderAt == null ? "?" : fmt(at.distance(leaderAt)))
+                                + (contact ? " CONTACT" : "")
                                 + " speed=" + fmt(npc.getEntity().getVelocity().length())
                                 + " state=" + bot.state() + " " + host.armies().navigator().describe(bot.id()));
                     }
@@ -2417,9 +2431,17 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         Map<UUID, Location> pp = castMap("pp");
         Map<UUID, Location> now = unitLocations(army);
         double leaderMoved = distance((Location) memo.get("lp"), leaderNow());
-        double maxMoved = maxDisplacement(pp, now);
+        // Units that were pushed by the leader's body are excluded from the bound; every other unit is bounded.
+        Map<UUID, Location> ppNoContact = new HashMap<>(pp);
+        Map<UUID, Location> nowNoContact = new HashMap<>(now);
+        passiveContactUnits.forEach(id -> {
+            ppNoContact.remove(id);
+            nowNoContact.remove(id);
+        });
+        double maxMoved = maxDisplacement(ppNoContact, nowNoContact);
         check("behaviour.passive.leader-moved", leaderMoved >= 4.0, "leaderMoved=" + fmt(leaderMoved));
-        check("behaviour.passive.units-hold-position", maxMoved <= 0.75, "maxUnitDisplacement=" + fmt(maxMoved)
+        check("behaviour.passive.units-hold-position", maxMoved <= 0.75, "maxUnitDisplacement(excluding contact)=" + fmt(maxMoved)
+                + " contactUnits=" + passiveContactUnits.size()
                 + " leaderMoved=" + fmt(leaderMoved) + " moves=" + perUnitMoves(army, pp, now)
                 + " leaderLifecycle=" + leaderLifecycle + " hostileSpawns=" + hostileSpawnCount + " first=" + hostileSpawns
                 + " events=" + passiveEvents + describeUnits(army));
