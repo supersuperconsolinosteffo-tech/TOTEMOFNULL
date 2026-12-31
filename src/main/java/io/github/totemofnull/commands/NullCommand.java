@@ -156,6 +156,9 @@ public final class NullCommand implements CommandExecutor {
         return true;
     }
 
+    private static final String BUILD_USAGE =
+            "Usage: /null build <schematic> [0|90|180|270] | pause | resume | cancel | status";
+
     private boolean build(CommandSender sender, String[] args) {
         if (!sender.hasPermission("totemofnull.build")) {
             return fail(sender, "Missing permission totemofnull.build.");
@@ -168,7 +171,7 @@ public final class NullCommand implements CommandExecutor {
             return fail(sender, "You do not command an army.");
         }
         if (args.length < 2) {
-            return fail(sender, "Usage: /null build <schematic> | resume | cancel | status");
+            return fail(sender, BUILD_USAGE);
         }
         String action = args[1].toLowerCase(Locale.ROOT);
         switch (action) {
@@ -177,34 +180,44 @@ public final class NullCommand implements CommandExecutor {
                         ? msg(sender, "Construction resumed from the remaining tasks.")
                         : fail(sender, "No paused build for your army.");
             }
+            case "pause" -> {
+                return builds.pause(army.get())
+                        ? msg(sender, "Construction paused. Builders stop and keep their remaining tasks; use '/null build resume'.")
+                        : fail(sender, "No running build to pause for your army.");
+            }
             case "cancel" -> {
                 return builds.cancel(army.get())
-                        ? msg(sender, "Construction cancelled. Placed blocks were kept.")
+                        ? msg(sender, "Construction cancelled. Placed blocks were kept; unfinished work was discarded.")
                         : fail(sender, "No build is active for your army.");
             }
             case "status" -> {
                 Optional<BuildSession> s = builds.session(army.get().id());
-                if (s.isEmpty()) {
-                    return msg(sender, "No active build.");
-                }
-                BuildSession session = s.get();
-                return msg(sender, String.format("Build '%s': %d/%d done, %d failed, %s.", session.schematic(),
-                        session.queue().count(io.github.totemofnull.construction.BuildTaskQueue.Status.COMPLETED),
-                        session.totalPlanned(), session.queue().count(io.github.totemofnull.construction.BuildTaskQueue.Status.FAILED),
-                        session.paused() ? "paused" : "running"));
+                return s.isEmpty() ? msg(sender, "No active build.") : msg(sender, builds.describe(s.get()));
             }
             default -> {
-                return startBuild(player, army.get(), args[1]);
+                int rotation = 0;
+                if (args.length >= 3) {
+                    try {
+                        rotation = Integer.parseInt(args[2]);
+                    } catch (NumberFormatException ex) {
+                        return fail(sender, BUILD_USAGE);
+                    }
+                    if (rotation != 0 && rotation != 90 && rotation != 180 && rotation != 270) {
+                        return fail(sender, "Rotation must be 0, 90, 180 or 270.");
+                    }
+                } else if (args.length > 3) {
+                    return fail(sender, BUILD_USAGE);
+                }
+                return startBuild(player, army.get(), args[1], rotation);
             }
         }
     }
 
-    /** Parses the schematic off the main thread, then starts the session back on the main thread. */
-    private boolean startBuild(Player player, Army army, String name) {
-        if (!plugin.getServer().getPluginManager().isPluginEnabled("WorldEdit")
-                && !plugin.getServer().getPluginManager().isPluginEnabled("FastAsyncWorldEdit")) {
-            return fail(player, "Construction needs WorldEdit or FastAsyncWorldEdit, which is not enabled.");
-        }
+    /**
+     * Parses the schematic off the main thread, then starts the session back on the main thread. The origin is three
+     * blocks in front of the leader on the leader's level, so the leader is never inside the structure.
+     */
+    private boolean startBuild(Player player, Army army, String name, int rotation) {
         if (pendingBuildLock.putIfAbsent(player.getUniqueId(), Boolean.TRUE) != null) {
             return fail(player, "A schematic is already being loaded for you.");
         }
@@ -215,15 +228,18 @@ public final class NullCommand implements CommandExecutor {
             pendingBuildLock.remove(player.getUniqueId());
             return fail(player, ex.getMessage());
         }
-        Location origin = player.getLocation().getBlock().getLocation();
+        org.bukkit.block.BlockFace facing = player.getFacing();
+        Location origin = player.getLocation().getBlock().getLocation()
+                .add(facing.getModX() * 3, 0, facing.getModZ() * 3);
         String schematicName = name.endsWith(SchematicLoader.EXTENSION)
                 ? name.substring(0, name.length() - SchematicLoader.EXTENSION.length()) : name;
         player.sendMessage(PREFIX + "Loading schematic '" + schematicName + "' ...");
         boolean skipAir = settings.skipAir;
+        SchematicParser.Limits limits = new SchematicParser.Limits(settings.maxSchematicDimension, settings.maxSchematicBlocks);
         Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
             BuildPlan plan;
             try {
-                plan = SchematicParser.parse(file, schematicName, skipAir);
+                plan = SchematicParser.parse(file, schematicName, skipAir, rotation, limits);
             } catch (IOException | RuntimeException ex) {
                 plugin.getServer().getScheduler().runTask(plugin, () -> {
                     pendingBuildLock.remove(player.getUniqueId());
@@ -238,8 +254,8 @@ public final class NullCommand implements CommandExecutor {
                 }
                 try {
                     BuildSession session = builds.start(army, schematicName, plan, origin);
-                    player.sendMessage(PREFIX + "Building '" + schematicName + "': " + session.totalPlanned()
-                            + " blocks, " + plan.skippedAir() + " air skipped.");
+                    player.sendMessage(PREFIX + "Building '" + schematicName + "' (rotation " + rotation + "): "
+                            + session.totalPlanned() + " blocks, " + plan.skippedAir() + " air skipped. Use '/null build status'.");
                 } catch (IllegalStateException | IllegalArgumentException ex) {
                     fail(player, ex.getMessage());
                 }

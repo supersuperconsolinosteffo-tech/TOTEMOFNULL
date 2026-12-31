@@ -5,7 +5,7 @@ api-version: '1.21'
 description: Recreates the NULL army and Totem of Null from Unstable SMP.
 author: TotemOfNull contributors
 depend: [Citizens]
-softdepend: [WorldEdit, FastAsyncWorldEdit, Sentinel]
+softdepend: [Sentinel]
 
 commands:
   'null':

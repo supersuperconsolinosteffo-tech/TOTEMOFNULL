@@ -78,6 +78,12 @@ building:
   skip-air: true
   retry-limit: 3
   tactical-teleport-enabled: true
+  # Construction limits. Validated at plugin start; invalid values fall back to the default with a warning.
+  max-schematic-bytes: 16777216       # largest .schem file accepted
+  max-schematic-dimension: 64         # largest size on any axis (1-256)
+  max-schematic-blocks: 4096          # largest number of non-air blocks (1-100000)
+  max-concurrent-builders: 4          # NPCs building at once for one army (1-16)
+  max-navigation-requests-per-tick: 4 # navigation passes started per build tick across all builds (1-64)
 
 totem:
   curse-of-vanishing: true

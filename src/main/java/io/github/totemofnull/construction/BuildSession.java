@@ -2,19 +2,33 @@ package io.github.totemofnull.construction;
 
 import org.bukkit.Location;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 /**
- * Mutable state of one army's construction job: the shared task queue, the origin,
- * per-builder navigation bookkeeping, and counters for the final report.
- * Main-thread only.
+ * Mutable state of one army's construction job: the shared task queue, the origin, per-builder navigation
+ * bookkeeping, standing-site reservations, the placement log and counters for the report. Main-thread only.
  */
 public final class BuildSession {
 
+    /** Why construction is paused. Combat pauses resume automatically; manual pauses wait for a command. */
+    public enum PauseReason { NONE, COMBAT, MANUAL }
+
+    /**
+     * One block placed by an NPC, after the world was checked.
+     *
+     * @param distance the distance from the builder's feet to the block centre at placement time
+     */
+    public record Placement(int taskIndex, UUID bot, int x, int y, int z, long tick, double distance) {
+    }
+
     private final UUID armyId;
     private final String schematic;
+    private final int rotationDegrees;
+    private String fingerprint = "";
     private final Location origin;
     private final BuildTaskQueue queue;
     private final int totalPlanned;
@@ -25,16 +39,20 @@ public final class BuildSession {
     private int placed;
     private int skipped;
     private int failed;
+    private int verifiedExisting;
     private final Map<UUID, BuildTaskQueue.Task> current = new HashMap<>();
+    private final Map<UUID, int[]> sites = new HashMap<>();
     private final Map<UUID, Double> lastDistance = new HashMap<>();
     private final Map<UUID, Integer> stuckTicks = new HashMap<>();
     private final Map<UUID, Integer> repaths = new HashMap<>();
     private final Map<UUID, Integer> builtBy = new HashMap<>();
+    private final List<Placement> placements = new ArrayList<>();
 
-    public BuildSession(UUID armyId, String schematic, Location origin, BuildTaskQueue queue,
+    public BuildSession(UUID armyId, String schematic, int rotationDegrees, Location origin, BuildTaskQueue queue,
                         int totalPlanned, int skippedAir, long startedMillis) {
         this.armyId = armyId;
         this.schematic = schematic;
+        this.rotationDegrees = rotationDegrees;
         this.origin = origin;
         this.queue = queue;
         this.totalPlanned = totalPlanned;
@@ -44,6 +62,10 @@ public final class BuildSession {
 
     public UUID armyId() { return armyId; }
     public String schematic() { return schematic; }
+    public int rotationDegrees() { return rotationDegrees; }
+    /** The fingerprint of the plan this session was started from. Persisted to detect a changed schematic. */
+    public String fingerprint() { return fingerprint; }
+    public void setFingerprint(String fingerprint) { this.fingerprint = fingerprint; }
     public Location origin() { return origin; }
     public BuildTaskQueue queue() { return queue; }
     public int totalPlanned() { return totalPlanned; }
@@ -51,9 +73,6 @@ public final class BuildSession {
     public long startedMillis() { return startedMillis; }
     public boolean paused() { return paused; }
     public PauseReason pauseReason() { return pauseReason; }
-
-    /** Why construction is paused. Combat pauses resume automatically; manual pauses wait for a command. */
-    public enum PauseReason { NONE, COMBAT, MANUAL }
 
     public void pause(PauseReason reason) {
         this.paused = true;
@@ -64,28 +83,58 @@ public final class BuildSession {
         this.paused = false;
         this.pauseReason = PauseReason.NONE;
     }
+
     public int placed() { return placed; }
     public int skipped() { return skipped; }
     public int failed() { return failed; }
+    public int verifiedExisting() { return verifiedExisting; }
     public Map<UUID, Integer> builtBy() { return builtBy; }
+    public List<Placement> placements() { return List.copyOf(placements); }
 
-    public void recordPlaced(UUID bot) {
+    /** Number of builders that currently hold a task. */
+    public int activeBuilders() { return current.size(); }
+
+    /** Records a block placed by an NPC after the world check succeeded. */
+    public void recordPlacement(BuildTaskQueue.Task task, UUID bot, long tick, double distance) {
         placed++;
         builtBy.merge(bot, 1, Integer::sum);
+        placements.add(new Placement(task.index(), bot, task.x(), task.y(), task.z(), tick, distance));
     }
+
+    /** Records a target that already held the exact planned state (restored work). Not counted as placed. */
+    public void recordVerifiedExisting() { verifiedExisting++; }
+
     public void recordSkipped() { skipped++; }
     public void recordFailed() { failed++; }
 
     public BuildTaskQueue.Task currentTask(UUID bot) { return current.get(bot); }
+
     public void setCurrentTask(UUID bot, BuildTaskQueue.Task task) {
         if (task == null) {
             current.remove(bot);
+            sites.remove(bot);
             lastDistance.remove(bot);
             stuckTicks.remove(bot);
             repaths.remove(bot);
         } else {
             current.put(bot, task);
         }
+    }
+
+    /** The standing position chosen for the bot's current task, as {x, feetY, z} block coordinates, or null. */
+    public int[] site(UUID bot) { return sites.get(bot); }
+
+    public void setSite(UUID bot, int[] site) { sites.put(bot, site); }
+
+    /** True when another builder has reserved this standing position. */
+    public boolean siteTakenByOther(int x, int y, int z, UUID bot) {
+        for (Map.Entry<UUID, int[]> e : sites.entrySet()) {
+            int[] s = e.getValue();
+            if (!e.getKey().equals(bot) && s[0] == x && s[1] == y && s[2] == z) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Progress tracking for stuck detection. Returns the number of consecutive ticks without progress. */
@@ -111,20 +160,22 @@ public final class BuildSession {
         return repaths.merge(bot, 1, Integer::sum);
     }
 
-    /** Drops every in-flight claim of a removed or paused builder. Completed work is kept. */
+    /** Drops the claim and reservations of a removed, dead or paused builder. Completed work is kept. */
     public void releaseBot(UUID bot) {
         BuildTaskQueue.Task task = current.remove(bot);
         if (task != null) {
             queue.releaseOwner(bot);
         }
+        sites.remove(bot);
         lastDistance.remove(bot);
         stuckTicks.remove(bot);
         repaths.remove(bot);
     }
 
-    /** Releases every claim (combat pause). Completed blocks are preserved. */
+    /** Releases every claim (combat or manual pause). Completed blocks are preserved. */
     public void releaseAll() {
         current.clear();
+        sites.clear();
         lastDistance.clear();
         stuckTicks.clear();
         repaths.clear();

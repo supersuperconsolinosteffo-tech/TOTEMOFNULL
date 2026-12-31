@@ -73,9 +73,12 @@ public final class NullCommandTabCompleter implements TabCompleter {
             }
             case "build" -> {
                 if (args.length == 2) {
-                    List<String> options = new ArrayList<>(List.of("resume", "cancel", "status"));
+                    List<String> options = new ArrayList<>(List.of("pause", "resume", "cancel", "status"));
                     options.addAll(schematicNames());
                     return filter(options, args[1]);
+                }
+                if (args.length == 3 && schematicNames().contains(args[1])) {
+                    return filter(List.of("0", "90", "180", "270"), args[2]);
                 }
             }
             case "promote" -> {

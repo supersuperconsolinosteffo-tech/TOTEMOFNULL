@@ -55,8 +55,13 @@ public final class DataManager {
     public record ArmyRecord(UUID id, UUID leader, BotState mode, StoredLocation guard, List<BotRecord> bots) {
     }
 
+    /**
+     * A construction job. {@code rotation} and {@code fingerprint} identify the exact plan, so a restore can detect a
+     * schematic changed on disk and refuse to map old progress onto a different plan.
+     */
     public record BuildRecord(UUID armyId, String schematic, StoredLocation origin, int total,
-                              Map<Integer, BuildTaskQueue.Status> progress, boolean paused) {
+                              Map<Integer, BuildTaskQueue.Status> progress, boolean paused, int rotation,
+                              String fingerprint) {
     }
 
     public record Snapshot(List<ArmyRecord> armies, List<BuildRecord> builds) {
@@ -90,7 +95,7 @@ public final class DataManager {
         List<BuildRecord> builds = new ArrayList<>();
         for (BuildSession s : sessions) {
             builds.add(new BuildRecord(s.armyId(), s.schematic(), StoredLocation.of(s.origin()), s.totalPlanned(),
-                    s.queue().snapshotProgress(), s.paused()));
+                    s.queue().snapshotProgress(), s.paused(), s.rotationDegrees(), s.fingerprint()));
         }
         return new Snapshot(armyRecords, builds);
     }
@@ -161,6 +166,8 @@ public final class DataManager {
             y.set(base + ".schematic", r.schematic());
             y.set(base + ".total", r.total());
             y.set(base + ".paused", r.paused());
+            y.set(base + ".rotation", r.rotation());
+            y.set(base + ".fingerprint", r.fingerprint());
             writeLocation(y, base + ".origin", r.origin());
             List<String> progress = new ArrayList<>();
             for (Map.Entry<Integer, BuildTaskQueue.Status> e : r.progress().entrySet()) {
@@ -203,7 +210,8 @@ public final class DataManager {
                     progress.put(Integer.parseInt(parts[0]), BuildTaskQueue.Status.valueOf(parts[1]));
                 }
                 builds.add(new BuildRecord(UUID.fromString(armyKey), b.getString("schematic"),
-                        readLocation(b, "origin"), b.getInt("total"), progress, b.getBoolean("paused")));
+                        readLocation(b, "origin"), b.getInt("total"), progress, b.getBoolean("paused"),
+                        b.getInt("rotation", 0), b.getString("fingerprint", "")));
             }
         }
         return new Snapshot(armies, builds);

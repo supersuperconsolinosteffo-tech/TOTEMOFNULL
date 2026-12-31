@@ -1,15 +1,6 @@
 package io.github.totemofnull.construction;
 
-import com.sk89q.worldedit.extent.clipboard.Clipboard;
-import com.sk89q.worldedit.extent.clipboard.io.ClipboardFormat;
-import com.sk89q.worldedit.extent.clipboard.io.ClipboardFormats;
-import com.sk89q.worldedit.extent.clipboard.io.ClipboardReader;
-import com.sk89q.worldedit.math.BlockVector3;
-import com.sk89q.worldedit.regions.Region;
-import com.sk89q.worldedit.world.block.BlockState;
-
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -18,57 +9,93 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Parses schematic files with the WorldEdit/FAWE clipboard API. Only reads the file:
- * nothing is pasted into the world. Designed to run off the main thread, since it
- * performs file I/O and does not touch Bukkit world state.
+ * Turns a Sponge schematic (v2 or v3) into a {@link BuildPlan}. Reading and planning are pure Java and run off the
+ * main thread. Nothing is pasted into the world: the plan is only a list of placements for NPC construction.
+ *
+ * <p>Air is skipped when {@code skipAir} is set. Air is never placed, so existing blocks at air positions are not
+ * removed. The stored Offset is recorded in the plan format text and is not applied: the origin is chosen by the
+ * leader.
  */
 public final class SchematicParser {
 
-    /** Hard cap on the number of cells inspected, protecting the server from huge files. */
-    public static final long MAX_VOLUME = 4_000_000L;
+    /** Limits that the leader's configuration supplies. */
+    public record Limits(int maxDimension, int maxBlocks) {
+        public static final Limits DEFAULT = new Limits(64, 4096);
+    }
 
     private static final Set<String> AIR_IDS = Set.of("minecraft:air", "minecraft:cave_air", "minecraft:void_air");
 
     private SchematicParser() {
     }
 
-    public static BuildPlan parse(Path file, String schematicName, boolean skipAir) throws IOException {
-        ClipboardFormat format = ClipboardFormats.findByFile(file.toFile());
-        if (format == null) {
-            throw new IOException("Unsupported schematic format: " + file.getFileName());
+    public static BuildPlan parse(Path file, String schematicName, boolean skipAir, int rotationDegrees,
+                                  Limits limits) throws IOException {
+        if (Files.size(file) > Integer.MAX_VALUE) {
+            throw new IOException("Schematic file is too large to read.");
         }
-        Clipboard clipboard;
-        try (InputStream in = Files.newInputStream(file); ClipboardReader reader = format.getReader(in)) {
-            clipboard = reader.read();
+        return parse(Files.readAllBytes(file), schematicName, skipAir, rotationDegrees, limits);
+    }
+
+    public static BuildPlan parse(byte[] file, String schematicName, boolean skipAir, int rotationDegrees,
+                                  Limits limits) throws IOException {
+        if (rotationDegrees % 90 != 0 || rotationDegrees < 0 || rotationDegrees > 270) {
+            throw new IOException("Rotation must be 0, 90, 180 or 270 degrees.");
         }
-        Region region = clipboard.getRegion();
-        BlockVector3 min = region.getMinimumPoint();
-        BlockVector3 max = region.getMaximumPoint();
-        int width = max.getX() - min.getX() + 1;
-        int height = max.getY() - min.getY() + 1;
-        int length = max.getZ() - min.getZ() + 1;
-        long volume = (long) width * height * length;
-        if (volume > MAX_VOLUME) {
-            throw new IOException("Schematic volume " + volume + " exceeds the limit of " + MAX_VOLUME);
-        }
+        int turns = rotationDegrees / 90;
+        SpongeSchematicReader.Grid grid = SpongeSchematicReader.read(file, limits.maxDimension());
+        int w = grid.width();
+        int h = grid.height();
+        int l = grid.length();
 
         List<BuildPlan.BuildEntry> entries = new ArrayList<>();
         int skipped = 0;
-        for (int y = min.getY(); y <= max.getY(); y++) {
-            for (int z = min.getZ(); z <= max.getZ(); z++) {
-                for (int x = min.getX(); x <= max.getX(); x++) {
-                    BlockState state = clipboard.getBlock(BlockVector3.at(x, y, z));
-                    String data = state.getAsString();
-                    if (skipAir && isAir(data)) {
+        int index = 0;
+        for (int y = 0; y < h; y++) {
+            for (int z = 0; z < l; z++) {
+                for (int x = 0; x < w; x++) {
+                    String state = grid.palette()[grid.cells()[index++]];
+                    if (skipAir && isAir(state)) {
                         skipped++;
                         continue;
                     }
-                    entries.add(new BuildPlan.BuildEntry(x - min.getX(), y - min.getY(), z - min.getZ(), data));
+                    if (entries.size() >= limits.maxBlocks()) {
+                        throw new IOException("Schematic has more than " + limits.maxBlocks()
+                                + " non-air blocks; the limit is " + limits.maxBlocks() + ".");
+                    }
+                    int[] rotated = rotatePosition(x, z, w, l, turns);
+                    String finalState = BlockStateRotation.rotate(state, turns);
+                    entries.add(new BuildPlan.BuildEntry(rotated[0], y, rotated[1], finalState));
                 }
             }
         }
         entries.sort(ORDER);
-        return new BuildPlan(schematicName, entries, width, height, length, skipped);
+        int outWidth = turns % 2 == 1 ? l : w;
+        int outLength = turns % 2 == 1 ? w : l;
+        String format = "Sponge v" + grid.version() + " (Offset " + grid.offset()[0] + "," + grid.offset()[1] + ","
+                + grid.offset()[2] + " not applied)";
+        return new BuildPlan(schematicName, entries, outWidth, h, outLength, skipped, format, rotationDegrees);
+    }
+
+    /**
+     * Maps a source (x, z) to its position after {@code turns} clockwise quarter turns, normalised so that the
+     * minimum coordinates are 0. The mapping matches {@link BlockStateRotation}: facing north becomes east after one
+     * turn.
+     */
+    static int[] rotatePosition(int x, int z, int w, int l, int turns) {
+        int cx = x;
+        int cz = z;
+        int cw = w;
+        int cl = l;
+        for (int t = 0; t < turns; t++) {
+            int nx = cl - 1 - cz;
+            int nz = cx;
+            cx = nx;
+            cz = nz;
+            int swap = cw;
+            cw = cl;
+            cl = swap;
+        }
+        return new int[]{cx, cz};
     }
 
     static boolean isAir(String blockData) {

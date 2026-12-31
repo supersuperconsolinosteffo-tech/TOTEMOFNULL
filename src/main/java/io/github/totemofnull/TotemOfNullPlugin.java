@@ -90,7 +90,7 @@ public final class TotemOfNullPlugin extends JavaPlugin {
         sentinel.initialise();
         NullNPCFactory npcFactory = new NullNPCFactory(equipment, skins, sentinel, getLogger());
         armies = new ArmyManager(settings, npcFactory, equipment, getLogger());
-        builds = new BuildManager(this, settings, armies, equipment);
+        builds = new BuildManager(this, settings, armies);
         combat = new CombatManager(this, settings, armies, builds);
         voidLink = new VoidLinkManager(this, settings, armies);
         NullTotemFactory totemFactory = new NullTotemFactory(identity, settings.curseOfVanishing);
@@ -154,6 +154,9 @@ public final class TotemOfNullPlugin extends JavaPlugin {
         if (tickets != null) {
             tickets.releaseAll();
         }
+        if (builds != null) {
+            builds.shutdown();
+        }
         if (armies != null && dataManager != null && restored) {
             try {
                 dataManager.save(DataManager.capture(armies, builds.sessions()));
@@ -169,10 +172,6 @@ public final class TotemOfNullPlugin extends JavaPlugin {
         if (!isEnabledPlugin("Citizens")) {
             getLogger().severe("Citizens is required but is missing or disabled. Install Citizens (citizens-main).");
             ok = false;
-        }
-        // WorldEdit/FAWE is a soft dependency: without it only /null build is refused, everything else runs.
-        if (!isEnabledPlugin("WorldEdit") && !isEnabledPlugin("FastAsyncWorldEdit")) {
-            getLogger().warning("WorldEdit or FastAsyncWorldEdit is not enabled; /null build is unavailable.");
         }
         return ok;
     }
@@ -353,7 +352,8 @@ public final class TotemOfNullPlugin extends JavaPlugin {
         }
         Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
             try {
-                BuildPlan plan = SchematicParser.parse(file, record.schematic(), settings().skipAir);
+                BuildPlan plan = SchematicParser.parse(file, record.schematic(), settings().skipAir,
+                        record.rotation(), schematicLimits());
                 Bukkit.getScheduler().runTask(this, () -> applyRestoredBuild(army, record, plan, origin));
             } catch (IOException | RuntimeException ex) {
                 getLogger().warning("Cannot restore build '" + record.schematic() + "': " + ex.getMessage());
@@ -362,9 +362,9 @@ public final class TotemOfNullPlugin extends JavaPlugin {
     }
 
     private void applyRestoredBuild(Army army, DataManager.BuildRecord record, BuildPlan plan, Location origin) {
-        if (plan.entries().size() != record.total()) {
-            getLogger().warning("Build '" + record.schematic() + "' changed on disk (" + plan.entries().size()
-                    + " entries, expected " + record.total() + "); the session was cancelled. Placed blocks remain.");
+        if (plan.entries().size() != record.total() || !plan.fingerprint().equals(record.fingerprint())) {
+            getLogger().warning("Build '" + record.schematic() + "' changed on disk, or its rotation differs; the saved"
+                    + " session was not restored. Placed blocks remain in the world.");
             return;
         }
         try {
@@ -372,10 +372,17 @@ public final class TotemOfNullPlugin extends JavaPlugin {
             if (record.paused()) {
                 builds.pause(army);
             }
-            getLogger().info("Restored build '" + record.schematic() + "' with " + record.progress().size() + " recorded task result(s).");
+            getLogger().info("Restored build '" + record.schematic() + "' with " + record.progress().size()
+                    + " recorded task result(s); completed blocks were checked against the world.");
         } catch (IllegalStateException | IllegalArgumentException ex) {
             getLogger().warning("Cannot restore build '" + record.schematic() + "': " + ex.getMessage());
         }
+    }
+
+    /** Construction limits from the configuration, read when the plugin starts. */
+    public io.github.totemofnull.construction.SchematicParser.Limits schematicLimits() {
+        return new io.github.totemofnull.construction.SchematicParser.Limits(settings().maxSchematicDimension,
+                settings().maxSchematicBlocks);
     }
 
     private PluginSettings settings() {

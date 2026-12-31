@@ -59,6 +59,14 @@ public final class PluginSettings {
     public final boolean tacticalTeleportEnabled;
     public final double tacticalTeleportRange;
     public final long maxSchematicBytes;
+    /** Largest accepted schematic size on any axis. */
+    public final int maxSchematicDimension;
+    /** Largest accepted number of non-air blocks in one schematic. */
+    public final int maxSchematicBlocks;
+    /** Most NPCs that build at once for one army. */
+    public final int maxConcurrentBuilders;
+    /** Most navigation requests (new paths or pass starts) across all builds in one build pass. */
+    public final int maxNavigationRequestsPerTick;
 
     public final boolean curseOfVanishing;
     public final VoidLinkMode voidLinkMode;
@@ -135,6 +143,10 @@ public final class PluginSettings {
         this.tacticalTeleportEnabled = c.getBoolean("building.tactical-teleport-enabled", true);
         this.tacticalTeleportRange = clampDouble(c, "building.tactical-teleport-range", 6.0, 1.0, 16.0, errors);
         this.maxSchematicBytes = Math.max(1, c.getLong("building.max-schematic-bytes", 16L * 1024 * 1024));
+        this.maxSchematicDimension = clampInt(c, "building.max-schematic-dimension", 64, 1, 256, errors);
+        this.maxSchematicBlocks = clampInt(c, "building.max-schematic-blocks", 4096, 1, 100000, errors);
+        this.maxConcurrentBuilders = clampInt(c, "building.max-concurrent-builders", 4, 1, 16, errors);
+        this.maxNavigationRequestsPerTick = clampInt(c, "building.max-navigation-requests-per-tick", 4, 1, 64, errors);
 
         this.curseOfVanishing = c.getBoolean("totem.curse-of-vanishing", true);
         VoidLinkMode.Resolution modeChoice = VoidLinkMode.resolve(c.getString(VoidLinkMode.CONFIG_PATH, null));

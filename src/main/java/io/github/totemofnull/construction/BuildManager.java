@@ -6,15 +6,15 @@ import io.github.totemofnull.core.ArmyManager;
 import io.github.totemofnull.core.Bot;
 import io.github.totemofnull.core.BotState;
 import io.github.totemofnull.core.MovementPolicy;
-import io.github.totemofnull.npc.NullEquipmentManager;
-import io.github.totemofnull.util.LocationUtils;
+import io.github.totemofnull.core.UnitNavigator;
 import net.citizensnpcs.api.npc.NPC;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Particle;
 import org.bukkit.World;
+import org.bukkit.block.Block;
 import org.bukkit.entity.Entity;
-import org.bukkit.entity.Player;
+import org.bukkit.entity.LivingEntity;
 import org.bukkit.plugin.Plugin;
 
 import java.util.ArrayList;
@@ -23,37 +23,42 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 /**
- * Runs NPC-operated construction. Each army has at most one session. Builders claim
- * tasks from a shared queue, physically walk to a placement position through the
- * Citizens navigator, and place blocks one at a time. Placement is rate-limited per
- * builder and globally per tick. Combat pauses the session without losing progress.
+ * Runs NPC-operated construction. Each army has at most one session. Builders claim tasks from a shared queue,
+ * walk to a standing site next to the target through the Citizens navigator (owner BUILD), face the block, and place
+ * it. A task is completed only after the world check confirms the planned state. Combat pauses the session without
+ * losing progress. Placement is rate-limited per builder and globally per tick.
+ *
+ * <p>Nothing in this class pastes a schematic. Every block is placed by a single {@link BlockPlacementController}
+ * call that is driven by a builder's task.
  */
 public final class BuildManager {
 
-    private static final double REACH = 4.5;
+    /** Eye height of a standing player, used for reach and facing. */
+    static final double EYE_HEIGHT = 1.62;
+    /** Maximum distance from the eyes at a standing site to the block centre. Vanilla reach is 4.5. */
+    static final double SITE_MAX_EYE_DISTANCE = 3.8;
+    /** Feet distance at which a builder counts as arrived at its standing site. */
+    static final double ARRIVAL = 0.9;
+    /** Ring radius around the target in which standing sites are searched. */
+    static final int SITE_SEARCH_RADIUS = 3;
     private static final int STUCK_TICKS_BEFORE_RECOVERY = 60;
     private static final int MAX_REPATHS = 3;
     /** Ticks between construction passes (the build task interval). */
     private static final int BUILD_TICK_INTERVAL = 2;
-    private static final double TELEPORT_FAR_DISTANCE = 30.0;
 
     private final Plugin plugin;
     private final PluginSettings settings;
     private final ArmyManager armies;
-    private final NullEquipmentManager equipment;
     private final BlockPlacementController placement = new BlockPlacementController();
     private final Map<UUID, BuildSession> sessions = new LinkedHashMap<>();
 
-    public BuildManager(Plugin plugin, PluginSettings settings, ArmyManager armies, NullEquipmentManager equipment) {
+    public BuildManager(Plugin plugin, PluginSettings settings, ArmyManager armies) {
         this.plugin = plugin;
         this.settings = settings;
         this.armies = armies;
-        this.equipment = equipment;
     }
 
     public Optional<BuildSession> session(UUID armyId) {
@@ -64,26 +69,31 @@ public final class BuildManager {
         return List.copyOf(sessions.values());
     }
 
-    /**
-     * Starts a construction session for the army at the given origin.
-     *
-     * @throws IllegalStateException    when a session is already active or no units are available
-     * @throws IllegalArgumentException when the schematic contains an unsupported block state
-     */
+    /** Starts a new construction session for the army at the given origin. */
     public BuildSession start(Army army, String schematic, BuildPlan plan, Location origin) {
         return start(army, schematic, plan, origin, null);
     }
 
-    /** Starts a session, optionally restoring previously completed progress. */
+    /**
+     * Starts a session. When {@code progress} is given (a restore), every COMPLETED task is checked against the world
+     * first. A task whose block is missing or different is requeued, so nothing is trusted without checking.
+     *
+     * @throws IllegalStateException    when the army already has a session or no units can build
+     * @throws IllegalArgumentException when the server cannot parse a block state in the plan
+     */
     public BuildSession start(Army army, String schematic, BuildPlan plan, Location origin,
                               Map<Integer, BuildTaskQueue.Status> progress) {
         if (sessions.containsKey(army.id())) {
             throw new IllegalStateException("This army already has an active build. Use '/null build cancel' first.");
         }
-        Set<String> unique = plan.entries().stream().map(BuildPlan.BuildEntry::blockData).collect(Collectors.toSet());
-        Optional<String> invalid = placement.firstInvalid(unique);
-        if (invalid.isPresent()) {
-            throw new IllegalArgumentException("Schematic contains an unsupported block state: " + invalid.get());
+        if (origin.getWorld() == null) {
+            throw new IllegalStateException("The origin world is not loaded.");
+        }
+        List<String> invalid = placement.invalidStates(plan.entries().stream()
+                .map(BuildPlan.BuildEntry::blockData).distinct().toList());
+        if (!invalid.isEmpty()) {
+            throw new IllegalArgumentException("The server cannot place these block states: " + String.join(", ", invalid)
+                    + ". Remove them from the schematic.");
         }
         List<Bot> builders = new ArrayList<>();
         for (Bot bot : army.bots()) {
@@ -94,6 +104,9 @@ public final class BuildManager {
         if (builders.isEmpty()) {
             throw new IllegalStateException("No NULL units are available to build.");
         }
+        if (builders.size() > settings.maxConcurrentBuilders) {
+            builders = builders.subList(0, settings.maxConcurrentBuilders);
+        }
         BuildTaskQueue queue = new BuildTaskQueue(settings.retryLimit);
         for (BuildPlan.BuildEntry e : plan.entries()) {
             queue.add(origin.getBlockX() + e.dx(), origin.getBlockY() + e.dy(), origin.getBlockZ() + e.dz(), e.blockData());
@@ -101,9 +114,11 @@ public final class BuildManager {
         queue.sortDeterministically();
         if (progress != null) {
             queue.restoreProgress(progress);
+            verifyCompleted(queue, origin.getWorld());
         }
-        BuildSession session = new BuildSession(army.id(), schematic, origin.clone(), queue,
+        BuildSession session = new BuildSession(army.id(), schematic, plan.rotationDegrees(), origin.clone(), queue,
                 plan.entries().size(), plan.skippedAir(), System.currentTimeMillis());
+        session.setFingerprint(plan.fingerprint());
         sessions.put(army.id(), session);
         for (Bot bot : builders) {
             bot.transitionTo(BotState.BUILD);
@@ -111,11 +126,38 @@ public final class BuildManager {
         return session;
     }
 
+    /** Requeues every COMPLETED task whose block in the world does not match the planned state. Main thread only. */
+    private void verifyCompleted(BuildTaskQueue queue, World world) {
+        int requeued = 0;
+        for (BuildTaskQueue.Task task : queue.tasks()) {
+            if (task.status() != BuildTaskQueue.Status.COMPLETED) {
+                continue;
+            }
+            Location at = new Location(world, task.x(), task.y(), task.z());
+            if (!placement.matches(at, task.blockData()) && queue.requeue(task)) {
+                requeued++;
+            }
+        }
+        if (requeued > 0) {
+            plugin.getLogger().info("Construction restore: " + requeued + " recorded block(s) did not match the world and were requeued.");
+        }
+    }
+
     /** Builders resume their own configured mode (FOLLOW, GUARD or PASSIVE) when construction ends. */
     private void returnToArmyMode(Army army) {
         for (Bot bot : army.bots()) {
             if (bot.state() == BotState.BUILD || bot.state() == BotState.BUILD_PAUSED) {
                 bot.transitionTo(bot.mode());
+            }
+        }
+    }
+
+    /** Releases BUILD-owned navigation of every builder. COMBAT and other owners are not touched. */
+    private void releaseBuilders(Army army) {
+        for (Bot bot : army.bots()) {
+            NPC npc = armies.npc(bot);
+            if (npc != null) {
+                armies.navigator().releaseOwnedBy(bot.id(), npc, MovementPolicy.Owner.BUILD);
             }
         }
     }
@@ -130,6 +172,7 @@ public final class BuildManager {
             session.pause(BuildSession.PauseReason.COMBAT);
         }
         session.releaseAll();
+        releaseBuilders(army);
     }
 
     /** Called when combat ends or regroup finishes. Resumes exactly the remaining work. */
@@ -143,38 +186,47 @@ public final class BuildManager {
         }
     }
 
-    /** Manual pause, for example after a regroup or when the leader leaves. */
+    /** Manual pause. Builders keep their claims released and show BUILD_PAUSED until resumed. */
     public boolean pause(Army army) {
         BuildSession session = sessions.get(army.id());
-        if (session == null) {
+        if (session == null || session.paused()) {
             return false;
         }
         session.pause(BuildSession.PauseReason.MANUAL);
         session.releaseAll();
+        releaseBuilders(army);
+        for (Bot bot : army.bots()) {
+            if (bot.state() == BotState.BUILD) {
+                bot.transitionTo(BotState.BUILD_PAUSED);
+            }
+        }
         return true;
     }
 
     /** Manual resume after a pause. Builders return to BUILD. */
     public boolean resume(Army army) {
         BuildSession session = sessions.get(army.id());
-        if (session == null) {
+        if (session == null || !session.paused()) {
             return false;
         }
         session.resume();
         for (Bot bot : army.bots()) {
-            if (bot.state() == BotState.FOLLOW || bot.state() == BotState.GUARD || bot.state() == BotState.PASSIVE) {
+            if (bot.state() == BotState.BUILD_PAUSED || bot.state() == BotState.FOLLOW
+                    || bot.state() == BotState.GUARD || bot.state() == BotState.PASSIVE) {
                 bot.transitionTo(BotState.BUILD);
             }
         }
         return true;
     }
 
-    /** Cancels the session. Placed blocks stay; unfinished work is discarded. */
+    /** Cancels the session. Placed blocks stay; unfinished work is discarded and every claim is released. */
     public boolean cancel(Army army) {
         BuildSession session = sessions.remove(army.id());
         if (session == null) {
             return false;
         }
+        session.releaseAll();
+        releaseBuilders(army);
         returnToArmyMode(army);
         return true;
     }
@@ -192,12 +244,19 @@ public final class BuildManager {
         }
     }
 
-    /** Called on a short fixed interval (every 2 ticks). */
+    /** Stops every session on plugin shutdown. Placed blocks stay; the restore path reads the saved progress. */
+    public void shutdown() {
+        for (BuildSession session : List.copyOf(sessions.values())) {
+            session.releaseAll();
+        }
+    }
+
+    /** Called on a short fixed interval (every 2 ticks). Work per tick is bounded by the configured budgets. */
     public void tick() {
         if (sessions.isEmpty()) {
             return;
         }
-        int budget = settings.maxGlobalPlacementsPerTick;
+        int[] budget = {settings.maxGlobalPlacementsPerTick, settings.maxNavigationRequestsPerTick};
         long now = Bukkit.getCurrentTick();
         for (BuildSession session : List.copyOf(sessions.values())) {
             Optional<Army> army = armies.army(session.armyId());
@@ -205,6 +264,7 @@ public final class BuildManager {
                 sessions.remove(session.armyId());
                 continue;
             }
+            releaseUnavailableBuilders(army.get(), session);
             if (session.paused()) {
                 continue;
             }
@@ -212,63 +272,121 @@ public final class BuildManager {
                 finish(army.get(), session);
                 continue;
             }
+            if (session.queue().isStalled()) {
+                stop(army.get(), session, "stopped: " + session.queue().blockedCount()
+                        + " block(s) cannot be placed because their support failed");
+                continue;
+            }
             double rate = Bukkit.getTPS()[0] >= 18.0 ? settings.maxBlocksPerSecondPerBot : settings.minBlocksPerSecondPerBot;
             long cooldown = Math.max(1L, Math.round(20.0 / rate));
-            int index = 0;
+            int slot = 0;
             for (Bot bot : army.get().bots()) {
                 if (bot.state() != BotState.BUILD) {
                     continue;
                 }
-                int slot = index++;
-                if (budget <= 0) {
+                if (budget[0] <= 0) {
                     break;
                 }
-                budget = builderStep(session, bot, slot, now, cooldown, budget);
+                builderStep(session, bot, slot++, now, cooldown, budget);
             }
         }
     }
 
-    /** One builder's action for this tick. Returns the remaining global placement budget. */
-    private int builderStep(BuildSession session, Bot bot, int slot, long now, long cooldown, int budget) {
+    /** A builder that died, was removed, or left BUILD (for example to COMBAT) gives its claim back. */
+    private void releaseUnavailableBuilders(Army army, BuildSession session) {
+        for (Bot bot : army.bots()) {
+            if (session.currentTask(bot.id()) != null && bot.state() != BotState.BUILD) {
+                session.releaseBot(bot.id());
+                NPC npc = armies.npc(bot);
+                if (npc != null) {
+                    armies.navigator().releaseOwnedBy(bot.id(), npc, MovementPolicy.Owner.BUILD);
+                }
+            }
+        }
+    }
+
+    /** One builder's action for this tick. Budgets are decremented in place. */
+    private void builderStep(BuildSession session, Bot bot, int slot, long now, long cooldown, int[] budget) {
         NPC npc = armies.npc(bot);
         if (npc == null || !npc.isSpawned() || npc.getEntity() == null) {
-            return budget;
+            return;
         }
         Entity self = npc.getEntity();
         BuildTaskQueue.Task task = session.currentTask(bot.id());
         if (task == null) {
             task = session.queue().claimNext(bot.id()).orElse(null);
             if (task == null) {
-                return budget;
+                return;
             }
             session.queue().markInProgress(task, bot.id());
             session.setCurrentTask(bot.id(), task);
         }
-        Location center = new Location(session.origin().getWorld(), task.x() + 0.5, task.y(), task.z() + 0.5);
-        if (self.getWorld() != center.getWorld()) {
+        World world = session.origin().getWorld();
+        if (self.getWorld() != world) {
             failTask(session, bot, task);
-            return budget;
+            return;
         }
-        double distance = self.getLocation().distance(center);
-        if (distance > REACH) {
-            navigate(session, bot, npc, task, slot, distance);
-            return budget;
+        int[] site = session.site(bot.id());
+        if (site == null || !siteUsable(session, bot, self, task, site)) {
+            site = findSite(session, bot, self, task);
+            if (site == null) {
+                // No usable standing spot right now: count it like a failed approach so the task cannot stall forever.
+                if (session.incrementRepaths(bot.id()) > MAX_REPATHS) {
+                    failTask(session, bot, task);
+                }
+                return;
+            }
+            session.setSite(bot.id(), site);
+            session.resetProgress(bot.id());
         }
+        Location stand = new Location(world, site[0] + 0.5, site[1], site[2] + 0.5);
+        double feet = self.getLocation().distance(stand);
+        if (feet > ARRIVAL) {
+            if (budget[1] <= 0) {
+                return;
+            }
+            budget[1]--;
+            navigate(session, bot, npc, task, stand, feet);
+            return;
+        }
+        // At the standing site: the planned block must be placed from here, after the navigation has ended.
         session.resetProgress(bot.id());
-        armies.navigator().release(bot.id(), npc);
-        if (now - bot.lastPlaceTick() < cooldown) {
-            return budget;
+        armies.navigator().releaseOwnedBy(bot.id(), npc, MovementPolicy.Owner.BUILD);
+        Location center = new Location(world, task.x() + 0.5, task.y() + 0.5, task.z() + 0.5);
+        faceTowards(self, center);
+        if (eyes(self).distance(center) > SITE_MAX_EYE_DISTANCE) {
+            session.setSite(bot.id(), null);
+            return;
+        }
+        if (now - bot.lastPlaceTick() < cooldown || budget[0] <= 0) {
+            return;
         }
         BlockPlacementController.Outcome outcome = placement.place(center, task.blockData(), settings.buildingParticles);
+        budget[0]--;
         bot.setLastPlaceTick(now);
-        if (self instanceof org.bukkit.entity.LivingEntity living) {
+        if (self instanceof LivingEntity living) {
             living.swingMainHand();
         }
         switch (outcome) {
             case PLACED -> {
-                session.queue().complete(task, bot.id());
-                session.recordPlaced(bot.id());
-                session.setCurrentTask(bot.id(), null);
+                // The placement is only recorded once the world shows the planned state.
+                if (placement.matches(center, task.blockData())) {
+                    double distance = eyes(self).distance(center);
+                    session.queue().complete(task, bot.id());
+                    session.recordPlacement(task, bot.id(), now, distance);
+                    session.setCurrentTask(bot.id(), null);
+                } else {
+                    failTask(session, bot, task);
+                }
+            }
+            case ALREADY_PRESENT -> {
+                if (placement.matches(center, task.blockData())) {
+                    session.queue().complete(task, bot.id());
+                    session.recordVerifiedExisting();
+                    session.setCurrentTask(bot.id(), null);
+                } else {
+                    failTask(session, bot, task);
+                }
             }
             case SKIPPED_AIR -> {
                 session.queue().complete(task, bot.id());
@@ -277,45 +395,48 @@ public final class BuildManager {
             }
             default -> failTask(session, bot, task);
         }
-        return budget - 1;
     }
 
-    private void navigate(BuildSession session, Bot bot, NPC npc, BuildTaskQueue.Task task, int slot, double distance) {
-        Location approach = approachFor(session, task, slot);
+    private void navigate(BuildSession session, Bot bot, NPC npc, BuildTaskQueue.Task task, Location stand, double distance) {
         int stuck = session.updateProgress(bot.id(), distance);
         if (stuck > STUCK_TICKS_BEFORE_RECOVERY) {
-            recover(session, bot, npc, task, approach);
+            recover(session, bot, npc, task, stand);
             return;
         }
-        // The builder approaches through the navigation owner; BUILD is the owner of this path.
-        armies.navigator().drive(bot, npc, MovementPolicy.Owner.BUILD, attempt -> approach, REACH - 0.5,
-                BUILD_TICK_INTERVAL);
+        UnitNavigator.Outcome outcome = armies.navigator().drive(bot, npc, MovementPolicy.Owner.BUILD,
+                attempt -> stand, ARRIVAL, BUILD_TICK_INTERVAL);
+        if (outcome == UnitNavigator.Outcome.FAILED) {
+            recover(session, bot, npc, task, stand);
+        }
     }
 
-    /** Recovery ladder: repath, then a short collision-safe tactical teleport, then give up on the task. */
-    private void recover(BuildSession session, Bot bot, NPC npc, BuildTaskQueue.Task task, Location approach) {
+    /**
+     * Bounded recovery ladder for a stuck builder: repath, then a short tactical step when enabled, then give up
+     * on the task after {@link #MAX_REPATHS} attempts. A tactical step is at most the configured range and is never
+     * used for ordinary movement.
+     */
+    private void recover(BuildSession session, Bot bot, NPC npc, BuildTaskQueue.Task task, Location stand) {
         session.resetProgress(bot.id());
         Entity self = npc.getEntity();
-        double horizontal = Math.hypot(self.getLocation().getX() - approach.getX(), self.getLocation().getZ() - approach.getZ());
+        double horizontal = Math.hypot(self.getLocation().getX() - stand.getX(), self.getLocation().getZ() - stand.getZ());
         if (settings.tacticalTeleportEnabled && horizontal <= settings.tacticalTeleportRange
                 && task.y() > self.getLocation().getY() + 1.5) {
-            Location spot = LocationUtils.findStandingSpot(approach, 2);
-            if (spot != null) {
-                playTeleportEffects(self.getLocation());
-                self.teleport(spot);
-                playTeleportEffects(spot);
-                armies.navigator().release(bot.id(), npc);
-                return;
-            }
+            // The site has a verified floor and headroom, so a short step onto it is safe.
+            playTeleportEffects(self.getLocation());
+            self.teleport(stand);
+            playTeleportEffects(stand);
+            armies.navigator().releaseOwnedBy(bot.id(), npc, MovementPolicy.Owner.BUILD);
+            return;
         }
         int attempts = session.incrementRepaths(bot.id());
-        armies.navigator().release(bot.id(), npc);
+        armies.navigator().releaseOwnedBy(bot.id(), npc, MovementPolicy.Owner.BUILD);
         if (attempts > MAX_REPATHS) {
+            session.setSite(bot.id(), null);
             failTask(session, bot, task);
-            return;
         }
     }
 
+    /** Records a failed attempt: the task returns to PENDING while retries remain, otherwise it is FAILED. */
     private void failTask(BuildSession session, Bot bot, BuildTaskQueue.Task task) {
         session.queue().fail(task, bot.id());
         if (task.status() == BuildTaskQueue.Status.FAILED) {
@@ -324,9 +445,94 @@ public final class BuildManager {
         session.setCurrentTask(bot.id(), null);
     }
 
-    private Location approachFor(BuildSession session, BuildTaskQueue.Task task, int slot) {
-        double spread = ((slot % 5) - 2) * 0.9;
-        return new Location(session.origin().getWorld(), task.x() + 0.5 + spread, task.y(), task.z() - 2.5);
+    /** Whether a standing site is still valid for this task: solid floor, two clear cells, in reach, not taken. */
+    private boolean siteUsable(BuildSession session, Bot bot, Entity self, BuildTaskQueue.Task task, int[] site) {
+        World world = session.origin().getWorld();
+        if (session.siteTakenByOther(site[0], site[1], site[2], bot.id())) {
+            return false;
+        }
+        Location eyes = new Location(world, site[0] + 0.5, site[1] + EYE_HEIGHT, site[2] + 0.5);
+        Location center = new Location(world, task.x() + 0.5, task.y() + 0.5, task.z() + 0.5);
+        if (eyes.distance(center) > SITE_MAX_EYE_DISTANCE) {
+            return false;
+        }
+        return standable(session, world, site[0], site[1], site[2], bot.id());
+    }
+
+    /**
+     * Searches a ring of standing sites around the target. A site is standable when the cell below is solid, the feet
+     * and head cells are clear, no unfinished planned block is in those cells, the chunk is loaded, and the eyes are in
+     * reach. The nearest standable site to the builder wins.
+     */
+    private int[] findSite(BuildSession session, Bot bot, Entity self, BuildTaskQueue.Task task) {
+        World world = session.origin().getWorld();
+        int bx = task.x();
+        int by = task.y();
+        int bz = task.z();
+        int[] best = null;
+        double bestScore = Double.MAX_VALUE;
+        for (int dx = -SITE_SEARCH_RADIUS; dx <= SITE_SEARCH_RADIUS; dx++) {
+            for (int dz = -SITE_SEARCH_RADIUS; dz <= SITE_SEARCH_RADIUS; dz++) {
+                for (int fy = by + 1; fy >= by - 2; fy--) {
+                    int x = bx + dx;
+                    int z = bz + dz;
+                    if (!standable(session, world, x, fy, z, bot.id())) {
+                        continue;
+                    }
+                    Location eyes = new Location(world, x + 0.5, fy + EYE_HEIGHT, z + 0.5);
+                    Location center = new Location(world, bx + 0.5, by + 0.5, bz + 0.5);
+                    if (eyes.distance(center) > SITE_MAX_EYE_DISTANCE) {
+                        continue;
+                    }
+                    double score = self.getLocation().distanceSquared(new Location(world, x + 0.5, fy, z + 0.5));
+                    if (score < bestScore) {
+                        bestScore = score;
+                        best = new int[]{x, fy, z};
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    private boolean standable(BuildSession session, World world, int x, int feetY, int z, UUID bot) {
+        if (!world.isChunkLoaded(x >> 4, z >> 4) || session.siteTakenByOther(x, feetY, z, bot)) {
+            return false;
+        }
+        Block floor = world.getBlockAt(x, feetY - 1, z);
+        Block feet = world.getBlockAt(x, feetY, z);
+        Block head = world.getBlockAt(x, feetY + 1, z);
+        if (!floor.getType().isSolid() || feet.getType().isSolid() || head.getType().isSolid()) {
+            return false;
+        }
+        if (feet.isLiquid() || floor.isLiquid()) {
+            return false;
+        }
+        // Never stand on a cell that still belongs to unfinished construction.
+        for (int y = feetY; y <= feetY + 1; y++) {
+            Optional<BuildTaskQueue.Task> planned = session.queue().taskAt(x, y, z);
+            if (planned.isPresent() && planned.get().status() != BuildTaskQueue.Status.COMPLETED) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static Location eyes(Entity self) {
+        Location at = self.getLocation();
+        return at.clone().add(0, EYE_HEIGHT, 0);
+    }
+
+    /** Turns the NPC's head and body toward the block. */
+    private static void faceTowards(Entity self, Location target) {
+        Location eyes = eyes(self);
+        double dx = target.getX() - eyes.getX();
+        double dy = target.getY() - eyes.getY();
+        double dz = target.getZ() - eyes.getZ();
+        double horizontal = Math.sqrt(dx * dx + dz * dz);
+        float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+        float pitch = (float) -Math.toDegrees(Math.atan2(dy, horizontal));
+        self.setRotation(yaw, pitch);
     }
 
     private void playTeleportEffects(Location loc) {
@@ -336,19 +542,48 @@ public final class BuildManager {
         }
     }
 
+    /** A short human-readable status line for a session. */
+    public String describe(BuildSession session) {
+        BuildTaskQueue q = session.queue();
+        String state = !session.paused() ? "running"
+                : session.pauseReason() == BuildSession.PauseReason.COMBAT ? "paused (combat)" : "paused (manual)";
+        return String.format("Build '%s' (rotation %d): %d/%d placed, %d pending (%d blocked), %d failed, %d active builder(s), %s.",
+                session.schematic(), session.rotationDegrees(), q.count(BuildTaskQueue.Status.COMPLETED), session.totalPlanned(),
+                q.count(BuildTaskQueue.Status.PENDING) + q.count(BuildTaskQueue.Status.CLAIMED)
+                        + q.count(BuildTaskQueue.Status.IN_PROGRESS), q.blockedCount(), q.count(BuildTaskQueue.Status.FAILED),
+                session.activeBuilders(), state);
+    }
+
+    /** Ends a session whose work is complete. */
     private void finish(Army army, BuildSession session) {
         sessions.remove(session.armyId());
+        releaseBuilders(army);
         returnToArmyMode(army);
         double seconds = Math.max(0.001, (System.currentTimeMillis() - session.startedMillis()) / 1000.0);
         int completed = session.queue().count(BuildTaskQueue.Status.COMPLETED);
         String report = String.format(
-                "Build '%s' finished: total %d, completed %d, failed %d, skipped %d, builders %d, elapsed %.1fs, average %.2f blocks/s.",
-                session.schematic(), session.totalPlanned(), completed, session.queue().count(BuildTaskQueue.Status.FAILED),
-                session.skippedAir(), session.builtBy().size(), seconds, session.placed() / seconds);
+                "Build '%s' finished: total %d, completed %d (placed %d, already in place %d), failed %d, skipped air %d, builders %d, elapsed %.1fs.",
+                session.schematic(), session.totalPlanned(), completed, session.placed(), session.verifiedExisting(),
+                session.queue().count(BuildTaskQueue.Status.FAILED), session.skippedAir(), session.builtBy().size(), seconds);
         plugin.getLogger().info(report);
-        Player leader = Bukkit.getPlayer(army.leader());
+        notifyLeader(army, "§8[NULL] §f" + report);
+    }
+
+    /** Ends a session that cannot finish. Placed blocks stay; the army returns to its own mode. */
+    private void stop(Army army, BuildSession session, String reason) {
+        sessions.remove(session.armyId());
+        session.releaseAll();
+        releaseBuilders(army);
+        returnToArmyMode(army);
+        String report = "Build '" + session.schematic() + "' " + reason + ". Placed blocks were kept.";
+        plugin.getLogger().warning(report);
+        notifyLeader(army, "§8[NULL] §e" + report);
+    }
+
+    private void notifyLeader(Army army, String text) {
+        org.bukkit.entity.Player leader = Bukkit.getPlayer(army.leader());
         if (leader != null) {
-            leader.sendMessage("§8[NULL] §f" + report);
+            leader.sendMessage(text);
         }
     }
 }

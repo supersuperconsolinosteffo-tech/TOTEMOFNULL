@@ -24,7 +24,8 @@ class DataManagerTest {
         DataManager.ArmyRecord armyRecord = new DataManager.ArmyRecord(army, UUID.randomUUID(), BotState.GUARD,
                 loc, List.of(botRecord));
         DataManager.BuildRecord build = new DataManager.BuildRecord(army, "castle", loc, 12,
-                Map.of(0, BuildTaskQueue.Status.COMPLETED, 3, BuildTaskQueue.Status.FAILED), true);
+                Map.of(0, BuildTaskQueue.Status.COMPLETED, 3, BuildTaskQueue.Status.FAILED), true, 90,
+                "0123456789abcdef");
         DataManager.Snapshot original = new DataManager.Snapshot(List.of(armyRecord), List.of(build));
 
         String text = DataManager.toYaml(original).saveToString();
