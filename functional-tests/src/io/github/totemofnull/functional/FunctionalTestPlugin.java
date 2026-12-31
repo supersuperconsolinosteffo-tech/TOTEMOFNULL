@@ -4476,12 +4476,14 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 placedNow.add(p.taskIndex());
             }
             restored.removeAll(placedNow);
+            // The count comes from the state file: phase 14 is a different server run, so its fields are not set here.
+            int savedCount = Integer.parseInt(saved.get("completed"));
             int missing = Integer.parseInt(saved.get("missing"));
             int wrong = Integer.parseInt(saved.get("wrong"));
             boolean requeued = !restored.contains(missing) && !restored.contains(wrong);
             check("construction.restart.completed-checked-against-world",
-                    restored.size() == savedCompleted - 2 && requeued,
-                    "restoredCompleted=" + restored.size() + " saved=" + savedCompleted + " missingRequeued="
+                    restored.size() == savedCount - 2 && requeued,
+                    "restoredCompleted=" + restored.size() + " saved=" + savedCount + " missingRequeued="
                             + !restored.contains(missing) + " wrongRequeued=" + !restored.contains(wrong));
             restoredTasks = restored;
             next.run();

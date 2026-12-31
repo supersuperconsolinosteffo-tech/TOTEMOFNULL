@@ -195,7 +195,8 @@ run_phase() {
     [ -d "$SERVER_BEHAVIOUR/plugins/TotemOfNull/data" ] || fail "phase 7: no saved data from phase 6 in $SERVER_BEHAVIOUR"
   fi
   echo "$n" > "$plugin_dir/phase"
-  if [ "$n" = "8" ] || [ "$n" = "9" ] || [ "$n" = "10" ] || [ "$n" = "11" ] || [ "$n" = "12" ] || [ "$n" = "13" ] || [ "$n" = "14" ]; then
+  if [ "$n" -ge 8 ]; then
+    # Each phase starts its clients from an empty control directory (stale command state from a previous run is removed).
     rm -rf "$plugin_dir/clients"
   fi
   if needs_client "$n"; then
