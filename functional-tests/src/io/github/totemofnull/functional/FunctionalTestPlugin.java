@@ -2323,6 +2323,11 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 this::checkNavSafety));
         s.add(verify(this::navSafetyRecover));
         s.add(waitThen(this::navSafetyRecovered, 400, this::checkNavSafetyRecovery));
+        // A destination beyond Citizens' pathfinding range: navigation cannot plan it, so it is the closest reliable
+        // trigger for a STUCK cancellation. Both probes ask for it; the guarded one must never be placed there.
+        s.add(verify(this::navFarStart));
+        s.add(pause(400));
+        s.add(verify(this::checkNavFar));
         s.add(verify(this::navSafetyCleanup));
         return s;
     }
@@ -2769,6 +2774,27 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 }
             }
         }
+    }
+
+    private Location navFar;
+
+    private void navFarStart() {
+        org.bukkit.World world = leaderNow().getWorld();
+        navFar = new Location(world, navStart.getX() - 120.0, navFloorY + 1, navStart.getZ());
+        navGuarded.getNavigator().setTarget(navFar);
+        navControl.getNavigator().setTarget(navFar);
+    }
+
+    private void checkNavFar() {
+        Location guardedAt = navGuarded.getEntity().getLocation();
+        Location controlAt = navControl.getEntity().getLocation();
+        double guardedToFar = guardedAt.distance(navFar);
+        double controlToFar = controlAt.distance(navFar);
+        check("navigation.far-target.guarded-no-teleport", guardedToFar > 2.5,
+                "targetDistance=" + fmt(navFar.distance(navStart)) + " guardedEnd=" + loc(guardedAt)
+                        + " guardedToFar=" + fmt(guardedToFar) + " navigating=" + navGuarded.getNavigator().isNavigating()
+                        + " controlEnd=" + loc(controlAt) + " controlToFar=" + fmt(controlToFar)
+                        + " controlTeleportedToFar=" + (controlToFar <= 2.5));
     }
 
     private static String loc(Location l) {
