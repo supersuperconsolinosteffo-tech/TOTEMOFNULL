@@ -127,13 +127,20 @@ public final class BuildSession {
     /** The standing position chosen for the bot's current task, as {x, feetY, z} block coordinates, or null. */
     public int[] site(UUID bot) { return sites.get(bot); }
 
-    public void setSite(UUID bot, int[] site) { sites.put(bot, site); }
+    /** Stores the bot's standing site. A null site releases the reservation instead of storing a null entry. */
+    public void setSite(UUID bot, int[] site) {
+        if (site == null) {
+            sites.remove(bot);
+        } else {
+            sites.put(bot, site);
+        }
+    }
 
     /** True when another builder has reserved this standing position. */
     public boolean siteTakenByOther(int x, int y, int z, UUID bot) {
         for (Map.Entry<UUID, int[]> e : sites.entrySet()) {
             int[] s = e.getValue();
-            if (!e.getKey().equals(bot) && s[0] == x && s[1] == y && s[2] == z) {
+            if (s != null && !e.getKey().equals(bot) && s[0] == x && s[1] == y && s[2] == z) {
                 return true;
             }
         }
