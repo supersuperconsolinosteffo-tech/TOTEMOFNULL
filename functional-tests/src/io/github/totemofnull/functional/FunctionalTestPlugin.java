@@ -2785,7 +2785,27 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         navControl.getNavigator().setTarget(navFar);
     }
 
+    /**
+     * The stuck action of the probe's default navigation parameters, read from the live Citizens object. Read by
+     * reflection so the harness does not depend on an accessor whose exact signature was not compiled locally. The
+     * result is the runtime class name, or "null" when the action is disabled.
+     */
+    private static String stuckActionOf(NPC npc) {
+        try {
+            Object params = npc.getNavigator().getDefaultParameters();
+            Object value = params.getClass().getMethod("stuckAction").invoke(params);
+            return value == null ? "null" : value.getClass().getName();
+        } catch (ReflectiveOperationException | RuntimeException ex) {
+            return "unavailable: " + ex.getClass().getSimpleName();
+        }
+    }
+
     private void checkNavFar() {
+        // The guarded probe was re-targeted three times since its stuck action was cleared; the setting must persist.
+        String guardedStuck = stuckActionOf(navGuarded);
+        String controlStuck = stuckActionOf(navControl);
+        check("navigation.stuck-action.persists-across-retarget", "null".equals(guardedStuck),
+                "guardedDefaultStuckAction=" + guardedStuck + " controlDefaultStuckAction=" + controlStuck);
         Location guardedAt = navGuarded.getEntity().getLocation();
         Location controlAt = navControl.getEntity().getLocation();
         double guardedToFar = guardedAt.distance(navFar);
