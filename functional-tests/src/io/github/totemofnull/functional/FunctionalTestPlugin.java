@@ -2078,10 +2078,32 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         });
     }
 
+    /** True when the main hand or the off hand holds an identified Totem of Null. Vanilla checks both hands. */
+    private boolean handsHoldTotem(Player p) {
+        TotemIdentity identity = new TotemIdentity(host);
+        return identity.isTotemOfNull(p.getInventory().getItemInMainHand())
+                || identity.isTotemOfNull(p.getInventory().getItemInOffHand());
+    }
+
+    /**
+     * Moves the bound Totem to main-inventory slot 20. A Totem in either hand would pop on lethal damage, which is a
+     * resurrection and not a destruction, so the death scenarios keep the Totem out of the hands.
+     */
+    private void stashBoundTotem(Player p) {
+        int slot = boundSlot(p);
+        if (slot < 0 || slot == 20) {
+            return;
+        }
+        ItemStack held = p.getInventory().getItem(slot).clone();
+        p.getInventory().setItem(slot, null);
+        p.getInventory().setItem(20, held);
+    }
+
     /** Kills a leader with real Bukkit damage and waits until the server has recorded the PlayerDeathEvent. */
     private void kill(String name, Runnable then) {
         Player p = player(name);
         long deaths = deathCount(name);
+        check("mode.death.hands-free." + name, !handsHoldTotem(p), "hand totem would pop instead of dying");
         p.damage(1000.0);
         waitTicks(() -> deathCount(name) == deaths + 1, 100, () -> {
             check("mode.death.observed." + name, deathCount(name) == deaths + 1, lastDeath(name));
@@ -2199,6 +2221,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         String b = "FtLeaderB";
         Player p = player(b);
         host.commandExecutor().giveTotem(Bukkit.getConsoleSender(), p);
+        stashBoundTotem(p);
         check("mode.curse-death.totem-held", boundSlot(p) >= 0, "slot=" + boundSlot(p));
         long before = executions();
         Army army = modeArmies.get(b);
@@ -2224,6 +2247,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         p.getInventory().setItem(slot, retained);
         check("mode.retained.curse-removed", !p.getInventory().getItem(slot).getItemMeta()
                 .hasEnchant(org.bukkit.enchantments.Enchantment.VANISHING_CURSE), "slot=" + slot);
+        stashBoundTotem(p);
         long before = executions();
         kill(c, () -> {
             check("mode.retained.dropped-on-death", lastDeath(c).contains("dropsBound=1"), lastDeath(c));
