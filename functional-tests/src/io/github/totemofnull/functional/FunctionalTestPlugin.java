@@ -3717,7 +3717,8 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                         .append(' ').append(t.status()).append(" retries=").append(t.retries());
             }
             int[] site = s.site(b.id());
-            out.append(" site=").append(site == null ? "none" : site[0] + "," + site[1] + "," + site[2]).append("] ");
+            out.append(" site=").append(site == null ? "none" : site[0] + "," + site[1] + "," + site[2])
+                    .append(" step=").append(s.lastStep(b.id())).append("] ");
         }
         return out.toString() + " lastFault=" + s.lastFault() + " lastFailure=" + s.lastFailure();
     }

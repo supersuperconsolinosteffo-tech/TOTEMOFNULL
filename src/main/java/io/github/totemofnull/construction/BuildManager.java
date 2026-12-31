@@ -358,7 +358,8 @@ public final class BuildManager {
             session.resetProgress(bot.id());
             armies.navigator().releaseOwnedBy(bot.id(), npc, MovementPolicy.Owner.BUILD);
             if (session.incrementRepaths(bot.id()) > MAX_REPATHS) {
-                failTask(session, bot, task, "watchdog after " + BUILDER_IDLE_LIMIT + " checks");
+                failTask(session, bot, task, "watchdog after " + BUILDER_IDLE_LIMIT + " checks, last step "
+                        + session.lastStep(bot.id()));
             }
             return;
         }
@@ -388,6 +389,7 @@ public final class BuildManager {
         boolean inReach = eyes(self).distance(target) <= PLACE_REACH;
         if (feet > ARRIVAL && !(feet <= NEAR_ARRIVAL && inReach)) {
             if (budget[1] <= 0) {
+                session.noteStep(bot.id(), "navigation-budget");
                 return;
             }
             budget[1]--;
@@ -397,6 +399,7 @@ public final class BuildManager {
                     // The navigator reports arrival. The reach check below decides whether the block is placeable.
                 }
                 case MOVING -> {
+                    session.noteStep(bot.id(), "moving");
                     return;
                 }
                 case WAITING -> {
@@ -433,8 +436,10 @@ public final class BuildManager {
             return;
         }
         if (now - bot.lastPlaceTick() < cooldown || budget[0] <= 0) {
+            session.noteStep(bot.id(), now - bot.lastPlaceTick() < cooldown ? "cooldown" : "placement-budget");
             return;
         }
+        session.noteStep(bot.id(), "placing");
         BlockPlacementController.Outcome outcome = placement.place(center, task.blockData(), settings.buildingParticles);
         budget[0]--;
         bot.setLastPlaceTick(now);

@@ -48,6 +48,7 @@ public final class BuildSession {
     private final Map<UUID, Integer> idleChecks = new HashMap<>();
     private String lastFault = "none";
     private String lastFailure = "none";
+    private final Map<UUID, String> steps = new HashMap<>();
     private final Map<UUID, Integer> builtBy = new HashMap<>();
     private final List<Placement> placements = new ArrayList<>();
 
@@ -193,6 +194,11 @@ public final class BuildSession {
     public void recordFailure(String reason) { lastFailure = reason; }
 
     public String lastFailure() { return lastFailure; }
+
+    /** Records the last decision a builder took in its check, so a stall shows which path held it. */
+    public void noteStep(UUID bot, String step) { steps.put(bot, step); }
+
+    public String lastStep(UUID bot) { return steps.getOrDefault(bot, "none"); }
 
     /** Counts one builder check for the bot's current task without a placement. Returns the new count. */
     public int touchIdle(UUID bot) {
