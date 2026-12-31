@@ -9,8 +9,10 @@ package io.github.totemofnull.core;
  * <ul>
  *   <li>A failed path holds until either the goal has moved more than {@link #REARM_DISTANCE} from where it was when the
  *       path failed, or {@link #REARM_TICKS} have elapsed since the failure. Whichever comes first re-arms.</li>
- *   <li>Waiting time accrues only while the goal is known. A call without a goal (the goal is invalid, the world is
- *       missing or the chunk is unavailable) accrues nothing and never re-arms.</li>
+ *   <li>A unit already within arrival of its goal has recovered: the failed state is dropped without a new attempt.</li>
+ *   <li>Waiting time accrues only while the goal is known and loadable. A call without a goal (the goal is invalid,
+ *       the world is missing or the chunk is unavailable) accrues nothing and never re-arms. The caller passes null in
+ *       that case.</li>
  *   <li>A re-arm clears the state. The caller then starts a fresh attempt sequence, so each re-arm allows at most
  *       {@link PathProgress#MAX_FAILURES} retries, and a new failure is counted from zero.</li>
  *   <li>{@link #clear()} drops the state when the assignment changes owner (COMBAT, BUILD, PASSIVE, removal), so no
@@ -20,7 +22,14 @@ package io.github.totemofnull.core;
 public final class FailedPathState {
 
     /** Verdict of one pass while a path is failed. */
-    public enum Verdict { HOLD, REARM }
+    public enum Verdict {
+        /** Keep the failed state; no new attempt. */
+        HOLD,
+        /** The state was cleared; a fresh attempt sequence may start. */
+        REARM,
+        /** The unit is already at its goal; the state was cleared and no attempt is needed. */
+        RECOVERED
+    }
 
     /** A failed goal must move more than this before it re-arms (the goal moved, not the unit). */
     public static final double REARM_DISTANCE = 3.0;
@@ -33,6 +42,11 @@ public final class FailedPathState {
     private boolean failed;
     private double[] failedAt;
     private int failedTicks;
+    /**
+     * Number of re-arms since this state was created. Not reset by {@link #clear()}, so repeated failure cycles of one
+     * assignment are visible in diagnostics. It does not influence the retry rules.
+     */
+    private int rearms;
 
     /** Records a failed path toward {@code goal} ({x, y, z}). */
     public void fail(double[] goal) {
@@ -56,16 +70,27 @@ public final class FailedPathState {
         return failedTicks;
     }
 
+    /** How many failed cycles have been re-armed in this assignment. */
+    public int rearms() {
+        return rearms;
+    }
+
     /**
      * One pass while the path is failed.
      *
-     * @param goal         the current goal ({x, y, z}), or null when the goal is invalid right now
+     * @param goal         the current goal ({x, y, z}), or null when the goal is invalid or unloadable right now
+     * @param atGoal       whether the unit is already within arrival of the goal
      * @param elapsedTicks ticks since the previous pass
-     * @return {@link Verdict#REARM} when the state was cleared and a new attempt may start; {@link Verdict#HOLD} otherwise
+     * @return {@link Verdict#RECOVERED} when the unit is at its goal, {@link Verdict#REARM} when the state was cleared
+     *         and a new attempt may start, and {@link Verdict#HOLD} otherwise
      */
-    public Verdict tick(double[] goal, int elapsedTicks) {
+    public Verdict tick(double[] goal, boolean atGoal, int elapsedTicks) {
         if (!failed || goal == null) {
             return Verdict.HOLD;
+        }
+        if (atGoal) {
+            clear();
+            return Verdict.RECOVERED;
         }
         failedTicks += Math.max(0, elapsedTicks);
         boolean goalMoved = distance(failedAt, goal) > REARM_DISTANCE;
@@ -73,6 +98,7 @@ public final class FailedPathState {
             return Verdict.HOLD;
         }
         clear();
+        rearms++;
         return Verdict.REARM;
     }
 

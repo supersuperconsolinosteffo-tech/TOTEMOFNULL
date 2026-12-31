@@ -391,6 +391,9 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             if (npc != null) {
                 checkChestTrim(npc, NullRank.valueOf(row[1]), "restart.equipment." + tag);
                 checkWeapon(npc, NullRank.valueOf(row[1]), "restart.equipment." + tag);
+                // Citizens persists traits: a restored NULL NPC must still carry no Sentinel trait.
+                check("restart.npc.no-sentinel-trait." + tag, !host.sentinel().hasSentinelTrait(npc),
+                        "npcId=" + npcId + " hasSentinelTrait=" + host.sentinel().hasSentinelTrait(npc));
                 check("restart.npc.spawned." + tag, npc.isSpawned(), "spawned after restart; entity="
                         + (npc.getEntity() == null ? "null" : npc.getEntity().getType() + " at "
                         + npc.getEntity().getLocation().getBlockX() + "," + npc.getEntity().getLocation().getBlockY()
@@ -2368,13 +2371,26 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     /** Per-unit events while the PASSIVE walk window runs: a unit moving more than 0.3 blocks, with its context. */
     private final List<String> passiveEvents = new ArrayList<>();
     /**
-     * Units that began to move while the leader's body was within {@link #PASSIVE_CONTACT_DISTANCE} of them. The
-     * leader walks through the army during this window, and players push living entities, so such a displacement is
-     * physical contact. It is reported and excluded from the hold bound; any other displacement still counts.
+     * Per-unit displacement segments for the walking PASSIVE window. The leader walks through the army, and a player
+     * body pushes a living entity, so a unit may be displaced while the leader is within
+     * {@link #PASSIVE_CONTACT_DISTANCE}. Only the intervals in contact are excluded from the hold bound. Every
+     * non-contact interval is measured, from where it started to where it ended, against the unchanged bound.
      */
-    private final Set<UUID> passiveContactUnits = new HashSet<>();
+    private final Map<UUID, PassiveTrace> passiveTraces = new HashMap<>();
     private static final double PASSIVE_CONTACT_DISTANCE = 1.0;
+
+    /** One unit's walking-window state: the largest non-contact displacement so far and the open segment. */
+    private static final class PassiveTrace {
+        Location segmentStart;
+        Location lastFree;
+        boolean inContact;
+        boolean contacted;
+        double maxSegment;
+        int contactEpisodes;
+    }
     private org.bukkit.scheduler.BukkitTask passiveSampler;
+    private final Set<UUID> passiveFlagged = new HashSet<>();
+    private int passiveTick;
 
     /**
      * Samples every 2 ticks during the PASSIVE window and records the first moment each unit leaves its hold spot by more
@@ -2382,66 +2398,127 @@ public final class FunctionalTestPlugin extends JavaPlugin {
      */
     private void startPassiveSampler() {
         passiveEvents.clear();
-        passiveContactUnits.clear();
+        passiveTraces.clear();
         Map<UUID, Location> pp = castMap("pp");
-        Set<UUID> flagged = new HashSet<>();
+        for (Map.Entry<UUID, Location> e : pp.entrySet()) {
+            PassiveTrace tr = new PassiveTrace();
+            tr.segmentStart = e.getValue().clone();
+            tr.lastFree = e.getValue().clone();
+            passiveTraces.put(e.getKey(), tr);
+        }
+        passiveFlagged.clear();
+        passiveTick = 0;
         passiveSampler = new BukkitRunnable() {
-            private int tick;
-
             @Override
             public void run() {
-                tick += 2;
+                passiveTick += 2;
                 Army army = liveArmy();
                 if (army == null) {
                     return;
                 }
-                Location leaderAt = leaderNow();
-                int index = 0;
-                for (Bot bot : army.bots()) {
-                    index++;
-                    NPC npc = CitizensAPI.getNPCRegistry().getById(bot.npcId());
-                    if (npc == null || !npc.isSpawned() || pp.get(bot.id()) == null || flagged.contains(bot.id())) {
-                        continue;
-                    }
-                    Location at = npc.getEntity().getLocation();
-                    double disp = at.distance(pp.get(bot.id()));
-                    if (disp > 0.3) {
-                        flagged.add(bot.id());
-                        boolean contact = leaderAt != null && at.distance(leaderAt) <= PASSIVE_CONTACT_DISTANCE;
-                        if (contact) {
-                            passiveContactUnits.add(bot.id());
-                        }
-                        passiveEvents.add("t=" + tick + " unit" + index + " disp=" + fmt(disp)
-                                + " leaderDist=" + (leaderAt == null ? "?" : fmt(at.distance(leaderAt)))
-                                + (contact ? " CONTACT" : "")
-                                + " speed=" + fmt(npc.getEntity().getVelocity().length())
-                                + " state=" + bot.state() + " " + host.armies().navigator().describe(bot.id()));
-                    }
-                }
+                updatePassiveTraces(army, passiveTick, passiveFlagged);
             }
         }.runTaskTimer(this, 2L, 2L);
     }
 
-    private void checkPassiveHold() {
+    /**
+     * Advances every unit's segment state by one observation. A unit enters contact when the leader is within
+     * {@link #PASSIVE_CONTACT_DISTANCE} of it. Leaving contact opens a new segment. Non-contact segments are closed
+     * into {@code maxSegment}, which is the only quantity the walking-window bound reads.
+     */
+    private void updatePassiveTraces(Army army, int tick, Set<UUID> flagged) {
+        Map<UUID, Location> pp = castMap("pp");
+        Location leaderAt = leaderNow();
+        int index = 0;
+        for (Bot bot : army.bots()) {
+            index++;
+            NPC npc = CitizensAPI.getNPCRegistry().getById(bot.npcId());
+            PassiveTrace tr = passiveTraces.get(bot.id());
+            if (npc == null || !npc.isSpawned() || npc.getEntity() == null || tr == null) {
+                continue;
+            }
+            Location at = npc.getEntity().getLocation();
+            boolean contact = leaderAt != null && at.distance(leaderAt) <= PASSIVE_CONTACT_DISTANCE;
+            if (contact && !tr.inContact) {
+                // Entering contact closes the non-contact segment at the last position that was free of contact.
+                tr.maxSegment = Math.max(tr.maxSegment, tr.segmentStart.distance(tr.lastFree));
+                tr.inContact = true;
+                tr.contacted = true;
+                tr.contactEpisodes++;
+            } else if (!contact && tr.inContact) {
+                tr.inContact = false;
+                tr.segmentStart = at.clone();
+            }
+            if (!contact) {
+                tr.lastFree = at.clone();
+            }
+            Location start = pp.get(bot.id());
+            if (start != null && !flagged.contains(bot.id()) && at.distance(start) > 0.3) {
+                flagged.add(bot.id());
+                passiveEvents.add("t=" + tick + " unit" + index + " disp=" + fmt(at.distance(start))
+                        + " leaderDist=" + (leaderAt == null ? "?" : fmt(at.distance(leaderAt)))
+                        + (contact ? " CONTACT" : " NO-CONTACT")
+                        + " speed=" + fmt(npc.getEntity().getVelocity().length())
+                        + " state=" + bot.state() + " " + host.armies().navigator().describe(bot.id()));
+            }
+        }
+    }
+
+    private void stopPassiveSampler() {
         if (passiveSampler != null) {
             passiveSampler.cancel();
             passiveSampler = null;
+        }
+    }
+
+    /** The largest non-contact displacement of any unit, closing the open segment at the current position. */
+    private double passiveMaxSegment(Army army) {
+        double max = 0.0;
+        for (Bot bot : army.bots()) {
+            PassiveTrace tr = passiveTraces.get(bot.id());
+            if (tr == null) {
+                continue;
+            }
+            double seg = tr.maxSegment;
+            if (!tr.inContact) {
+                NPC npc = CitizensAPI.getNPCRegistry().getById(bot.npcId());
+                if (npc != null && npc.isSpawned() && npc.getEntity() != null) {
+                    seg = Math.max(seg, tr.segmentStart.distance(npc.getEntity().getLocation()));
+                }
+            } else {
+                seg = Math.max(seg, tr.segmentStart.distance(tr.lastFree));
+            }
+            max = Math.max(max, seg);
+        }
+        return max;
+    }
+
+    private String passiveTraceSummary() {
+        StringBuilder b = new StringBuilder("[");
+        passiveTraces.forEach((id, tr) -> b.append(id.toString(), 0, 8).append(" contacts=").append(tr.contactEpisodes)
+                .append(" maxSegment=").append(fmt(tr.maxSegment)).append(tr.inContact ? " endInContact" : "")
+                .append("; "));
+        return b.append("]").toString();
+    }
+
+    private void checkPassiveHold() {
+        if (passiveSampler != null) {
+            stopPassiveSampler();
         }
         Army army = liveArmy();
         Map<UUID, Location> pp = castMap("pp");
         Map<UUID, Location> now = unitLocations(army);
         double leaderMoved = distance((Location) memo.get("lp"), leaderNow());
-        // Units that were pushed by the leader's body are excluded from the bound; every other unit is bounded.
-        Map<UUID, Location> ppNoContact = new HashMap<>(pp);
-        Map<UUID, Location> nowNoContact = new HashMap<>(now);
-        passiveContactUnits.forEach(id -> {
-            ppNoContact.remove(id);
-            nowNoContact.remove(id);
-        });
-        double maxMoved = maxDisplacement(ppNoContact, nowNoContact);
+        // One final observation closes the current segment at the check instant, not at the last 2-tick sample.
+        updatePassiveTraces(army, passiveTick, passiveFlagged);
+        // Movement during contact with the leader is excluded; every non-contact segment is bounded by 0.75.
+        double maxMoved = passiveMaxSegment(army);
+        long contacted = passiveTraces.values().stream().filter(tr -> tr.contacted).count();
         check("behaviour.passive.leader-moved", leaderMoved >= 4.0, "leaderMoved=" + fmt(leaderMoved));
-        check("behaviour.passive.units-hold-position", maxMoved <= 0.75, "maxUnitDisplacement(excluding contact)=" + fmt(maxMoved)
-                + " contactUnits=" + passiveContactUnits.size()
+        check("behaviour.passive.units-hold-position", maxMoved <= 0.75,
+                "maxUnitDisplacement(non-contact segments)=" + fmt(maxMoved)
+                + " unitsEverInContact=" + contacted
+                + " traces=" + passiveTraceSummary()
                 + " leaderMoved=" + fmt(leaderMoved) + " moves=" + perUnitMoves(army, pp, now)
                 + " leaderLifecycle=" + leaderLifecycle + " hostileSpawns=" + hostileSpawnCount + " first=" + hostileSpawns
                 + " events=" + passiveEvents + describeUnits(army));

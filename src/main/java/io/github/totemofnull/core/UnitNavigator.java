@@ -87,29 +87,36 @@ public final class UnitNavigator {
         }
         Assignment a = assignmentFor(bot, npc, who);
         Location goal = goalForAttempt.apply(a.progress.failures());
-        if (goal == null || goal.getWorld() == null) {
-            return Outcome.WAITING;
-        }
-        if (a.failedPath.failed()) {
-            if (a.failedPath.tick(coordinates(goal), elapsedTicks) == FailedPathState.Verdict.HOLD) {
-                return Outcome.FAILED;
-            }
-            // Re-armed: a fresh attempt sequence starts on the unit's own first ring slot.
-            a.progress.reset();
-            a.aim = null;
-            goal = goalForAttempt.apply(0);
-        }
-        Entity self = npc.getEntity();
-        if (self.getWorld() != goal.getWorld()) {
-            return Outcome.WAITING;
-        }
-        if (!isLoaded(goal)) {
+        if (!isUsableGoal(npc, goal)) {
+            // An invalid or unloadable goal is not evaluated, so it neither counts as a failure nor uses up retry time.
             cancel(npc);
             a.destination = null;
             a.aim = null;
             return Outcome.WAITING;
         }
-        Location here = self.getLocation();
+        Location here = npc.getEntity().getLocation();
+        if (a.failedPath.failed()) {
+            FailedPathState.Verdict verdict = a.failedPath.tick(coordinates(goal), here.distance(goal) <= arrival,
+                    elapsedTicks);
+            if (verdict == FailedPathState.Verdict.HOLD) {
+                return Outcome.FAILED;
+            }
+            // Recovered at the goal, or re-armed. Both start from a clean attempt sequence on the unit's own ring slot.
+            a.progress.reset();
+            a.aim = null;
+            if (verdict == FailedPathState.Verdict.RECOVERED) {
+                a.destination = null;
+                return Outcome.ARRIVED;
+            }
+            goal = goalForAttempt.apply(0);
+            if (!isUsableGoal(npc, goal)) {
+                cancel(npc);
+                a.destination = null;
+                return Outcome.WAITING;
+            }
+            here = npc.getEntity().getLocation();
+        }
+        Entity self = npc.getEntity();
         if (a.aim == null || a.aimGoal.distance(goal) > REPATH_DISTANCE
                 || (!a.aimIsFinal && here.distance(a.aim) <= PathSegments.WAYPOINT_ARRIVAL)) {
             // A new segment: the goal changed, the previous waypoint was reached, or this is the first pass.
@@ -198,6 +205,12 @@ public final class UnitNavigator {
         }
     }
 
+    /** A goal can be evaluated: it exists, its world is the unit's world, and its chunk is loaded. */
+    private static boolean isUsableGoal(NPC npc, Location goal) {
+        return goal != null && goal.getWorld() != null && npc.getEntity().getWorld() == goal.getWorld()
+                && isLoaded(goal);
+    }
+
     /** Cancels the unit's path and forgets its assignment, whatever the owner. Safe for a missing NPC. */
     public void release(UUID botId, NPC npc) {
         if (assignments.remove(botId) != null) {
@@ -234,7 +247,8 @@ public final class UnitNavigator {
         }
         String aim = a.aim == null ? "-" : fmt(a.aim.getX()) + "," + fmt(a.aim.getY()) + "," + fmt(a.aim.getZ());
         return "nav[owner=" + a.owner + " aim=" + aim + " final=" + a.aimIsFinal + " failed=" + a.failedPath.failed()
-                + " failures=" + a.progress.failures() + " failedTicks=" + a.failedPath.failedTicks() + "]";
+                + " failures=" + a.progress.failures() + " failedTicks=" + a.failedPath.failedTicks()
+                + " rearms=" + a.failedPath.rearms() + "]";
     }
 
     private Outcome apply(Bot bot, NPC npc, Assignment a, Location goal, PathProgress.Verdict verdict,
