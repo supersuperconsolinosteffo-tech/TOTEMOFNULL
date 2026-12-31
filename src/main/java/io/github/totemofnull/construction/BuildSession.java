@@ -45,6 +45,7 @@ public final class BuildSession {
     private final Map<UUID, Double> lastDistance = new HashMap<>();
     private final Map<UUID, Integer> stuckTicks = new HashMap<>();
     private final Map<UUID, Integer> repaths = new HashMap<>();
+    private final Map<UUID, Integer> idleChecks = new HashMap<>();
     private final Map<UUID, Integer> builtBy = new HashMap<>();
     private final List<Placement> placements = new ArrayList<>();
 
@@ -116,6 +117,7 @@ public final class BuildSession {
             lastDistance.remove(bot);
             stuckTicks.remove(bot);
             repaths.remove(bot);
+            idleChecks.remove(bot);
         } else {
             current.put(bot, task);
         }
@@ -170,10 +172,21 @@ public final class BuildSession {
         lastDistance.remove(bot);
         stuckTicks.remove(bot);
         repaths.remove(bot);
+        idleChecks.remove(bot);
+    }
+
+    /** Counts one builder check for the bot's current task without a placement. Returns the new count. */
+    public int touchIdle(UUID bot) {
+        return idleChecks.merge(bot, 1, Integer::sum);
+    }
+
+    public void clearIdle(UUID bot) {
+        idleChecks.remove(bot);
     }
 
     /** Releases every claim (combat or manual pause). Completed blocks are preserved. */
     public void releaseAll() {
+        idleChecks.clear();
         current.clear();
         sites.clear();
         lastDistance.clear();

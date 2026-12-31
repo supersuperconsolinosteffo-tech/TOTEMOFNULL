@@ -3693,6 +3693,35 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         }));
     }
 
+    /** Builder state for a failing check: activity, mode, NPC position, navigation, current block and standing spot. */
+    private String builderSnapshot(BuildSession s, Army army) {
+        if (s == null || army == null) {
+            return "no session";
+        }
+        StringBuilder out = new StringBuilder();
+        for (Bot b : army.bots()) {
+            NPC npc = host.armies().npc(b);
+            out.append(b.username()).append('[').append(b.state()).append(" mode=").append(b.mode());
+            if (npc == null || !npc.isSpawned() || npc.getEntity() == null) {
+                out.append(" npc=unspawned");
+            } else {
+                Location l = npc.getEntity().getLocation();
+                out.append(String.format(java.util.Locale.ROOT, " at=%.1f,%.1f,%.1f nav=%s", l.getX(), l.getY(), l.getZ(),
+                        npc.getNavigator().isNavigating()));
+            }
+            BuildTaskQueue.Task t = s.currentTask(b.id());
+            if (t == null) {
+                out.append(" task=none");
+            } else {
+                out.append(" task=").append(t.x()).append(',').append(t.y()).append(',').append(t.z())
+                        .append(' ').append(t.status()).append(" retries=").append(t.retries());
+            }
+            int[] site = s.site(b.id());
+            out.append(" site=").append(site == null ? "none" : site[0] + "," + site[1] + "," + site[2]).append("] ");
+        }
+        return out.toString();
+    }
+
     private boolean sessionPresent(Army army) {
         return army != null && host.builds().session(army.id()).isPresent();
     }
@@ -3803,7 +3832,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             check("construction.pause.no-progress-while-paused", after == placedAtPause,
                     "before=" + placedAtPause + " after=" + after);
             check("construction.pause.builders-show-paused", paused, "states=" + buildArmyA.bots().stream()
-                    .map(b -> b.state().name()).toList());
+                    .map(b -> b.state().name()).toList() + " " + builderSnapshot(wallSession, buildArmyA));
             next.run();
         }));
         steps.add(next -> expectReply(BUILD_A, "/null build resume", "resumed",
@@ -3812,19 +3841,21 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 || !sessionPresent(buildArmyA)), 600, () -> {
             check("construction.resume.progresses", wallSession != null && (wallSession.placed() > placedAtPause
                     || !sessionPresent(buildArmyA)), "placedAtPause=" + placedAtPause + " now="
-                    + (wallSession == null ? -1 : wallSession.placed()));
+                    + (wallSession == null ? -1 : wallSession.placed()) + " " + builderSnapshot(wallSession, buildArmyA));
             next.run();
         }));
 
         // Both builds run to completion without any manual help.
         steps.add(next -> waitTicks(() -> !sessionPresent(buildArmyA), 3000, () -> {
             check("construction.finish.wall", wallSession != null && !sessionPresent(buildArmyA)
-                    && wallSession.queue().isFinished(), "placed=" + (wallSession == null ? -1 : wallSession.placed()));
+                    && wallSession.queue().isFinished(), "placed=" + (wallSession == null ? -1 : wallSession.placed())
+                    + " failed=" + (wallSession == null ? -1 : wallSession.failed()) + " " + builderSnapshot(wallSession, buildArmyA));
             next.run();
         }));
         steps.add(next -> waitTicks(() -> !sessionPresent(buildArmyB), 3000, () -> {
             check("construction.finish.stair", stairSession != null && !sessionPresent(buildArmyB)
-                    && stairSession.queue().isFinished(), "placed=" + (stairSession == null ? -1 : stairSession.placed()));
+                    && stairSession.queue().isFinished(), "placed=" + (stairSession == null ? -1 : stairSession.placed())
+                    + " failed=" + (stairSession == null ? -1 : stairSession.failed()) + " " + builderSnapshot(stairSession, buildArmyB));
             next.run();
         }));
         steps.add(next -> {

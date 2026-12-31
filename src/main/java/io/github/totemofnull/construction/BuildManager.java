@@ -40,12 +40,19 @@ public final class BuildManager {
     static final double EYE_HEIGHT = 1.62;
     /** Maximum distance from the eyes at a standing site to the block centre. Vanilla reach is 4.5. */
     static final double SITE_MAX_EYE_DISTANCE = 3.8;
+    /**
+     * Reach used for the actual placement, measured from the builder's real eye position. It is larger than the
+     * site grid limit so that a builder that arrives a few tenths of a block off the chosen spot can still place.
+     */
+    static final double PLACE_REACH = 4.5;
     /** Feet distance at which a builder counts as arrived at its standing site. */
     static final double ARRIVAL = 0.9;
     /** Ring radius around the target in which standing sites are searched. */
     static final int SITE_SEARCH_RADIUS = 3;
     private static final int STUCK_TICKS_BEFORE_RECOVERY = 60;
     private static final int MAX_REPATHS = 3;
+    /** Builder checks (every 2 ticks) that may pass without a placement before the attempt is counted as failed. */
+    private static final int BUILDER_IDLE_LIMIT = 150;
     /** Ticks between construction passes (the build task interval). */
     private static final int BUILD_TICK_INTERVAL = 2;
 
@@ -320,6 +327,21 @@ public final class BuildManager {
             }
             session.queue().markInProgress(task, bot.id());
             session.setCurrentTask(bot.id(), task);
+            session.clearIdle(bot.id());
+        }
+        // Watchdog: every path below either acts or counts, and a builder that holds a task for too many checks
+        // without placing is recovered. No claim can stay with a builder forever.
+        if (session.touchIdle(bot.id()) > BUILDER_IDLE_LIMIT) {
+            session.clearIdle(bot.id());
+            plugin.getLogger().warning("Construction: " + bot.username() + " made no progress on block "
+                    + task.x() + "," + task.y() + "," + task.z() + " for " + BUILDER_IDLE_LIMIT + " checks; counted as a failed attempt.");
+            session.setSite(bot.id(), null);
+            session.resetProgress(bot.id());
+            armies.navigator().releaseOwnedBy(bot.id(), npc, MovementPolicy.Owner.BUILD);
+            if (session.incrementRepaths(bot.id()) > MAX_REPATHS) {
+                failTask(session, bot, task);
+            }
+            return;
         }
         World world = session.origin().getWorld();
         if (self.getWorld() != world) {
@@ -346,16 +368,22 @@ public final class BuildManager {
                 return;
             }
             budget[1]--;
-            navigate(session, bot, npc, task, stand, feet);
-            return;
+            if (navigate(session, bot, npc, task, stand, feet) != UnitNavigator.Outcome.ARRIVED) {
+                return;
+            }
+            // The navigator reports arrival. The reach check below decides whether the block is placeable from here.
         }
         // At the standing site: the planned block must be placed from here, after the navigation has ended.
         session.resetProgress(bot.id());
         armies.navigator().releaseOwnedBy(bot.id(), npc, MovementPolicy.Owner.BUILD);
         Location center = new Location(world, task.x() + 0.5, task.y() + 0.5, task.z() + 0.5);
         faceTowards(self, center);
-        if (eyes(self).distance(center) > SITE_MAX_EYE_DISTANCE) {
+        if (eyes(self).distance(center) > PLACE_REACH) {
+            // Out of reach from the real position: choose another spot. Counted, so this cannot repeat forever.
             session.setSite(bot.id(), null);
+            if (session.incrementRepaths(bot.id()) > MAX_REPATHS) {
+                failTask(session, bot, task);
+            }
             return;
         }
         if (now - bot.lastPlaceTick() < cooldown || budget[0] <= 0) {
@@ -397,17 +425,21 @@ public final class BuildManager {
         }
     }
 
-    private void navigate(BuildSession session, Bot bot, NPC npc, BuildTaskQueue.Task task, Location stand, double distance) {
+    /** Drives the builder toward its standing spot. Returns the navigator outcome; a recovery step reports MOVING. */
+    private UnitNavigator.Outcome navigate(BuildSession session, Bot bot, NPC npc, BuildTaskQueue.Task task,
+                                           Location stand, double distance) {
         int stuck = session.updateProgress(bot.id(), distance);
         if (stuck > STUCK_TICKS_BEFORE_RECOVERY) {
             recover(session, bot, npc, task, stand);
-            return;
+            return UnitNavigator.Outcome.MOVING;
         }
         UnitNavigator.Outcome outcome = armies.navigator().drive(bot, npc, MovementPolicy.Owner.BUILD,
                 attempt -> stand, ARRIVAL, BUILD_TICK_INTERVAL);
         if (outcome == UnitNavigator.Outcome.FAILED) {
             recover(session, bot, npc, task, stand);
+            return UnitNavigator.Outcome.MOVING;
         }
+        return outcome;
     }
 
     /**
@@ -438,6 +470,8 @@ public final class BuildManager {
 
     /** Records a failed attempt: the task returns to PENDING while retries remain, otherwise it is FAILED. */
     private void failTask(BuildSession session, Bot bot, BuildTaskQueue.Task task) {
+        plugin.getLogger().info("Construction: attempt at " + task.x() + "," + task.y() + "," + task.z() + " by "
+                + bot.username() + " failed; retries so far " + task.retries());
         session.queue().fail(task, bot.id());
         if (task.status() == BuildTaskQueue.Status.FAILED) {
             session.recordFailed();
