@@ -2067,6 +2067,13 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             waitTicks(() -> droppedTotem(p) != null, 100, () -> {
                 modeDrop = droppedTotem(p);
                 check("mode.drop.item-on-ground", modeDrop != null, "events=" + modeEvents);
+                if (modeDrop != null) {
+                    // The leader stands next to the drop, and vanilla lets it pick the item up after the short pickup
+                    // delay. A pickup removes the entity without a fire, so the fire scenarios need the item to stay.
+                    modeDrop.setPickupDelay(72000);
+                    check("mode.drop.pickup-blocked", modeDrop.getPickupDelay() >= 72000,
+                            "pickupDelay=" + modeDrop.getPickupDelay());
+                }
                 check("mode.drop.not-triggered", noTrigger(before, client),
                         "executions=" + executions() + " " + armyEvidence(client, modeArmies.get(client)));
                 if (modeDrop == null) {
