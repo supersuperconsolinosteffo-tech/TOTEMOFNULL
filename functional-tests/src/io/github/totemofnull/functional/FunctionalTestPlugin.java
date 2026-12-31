@@ -4629,8 +4629,11 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                     "behindNewFacing=" + behind + "/" + at.size()
                             + " maxSlotError=" + fmt(maxSlotError(followSlots(liveArmy())))
                             + " leader=" + fmt(l.getX()) + "," + fmt(l.getZ()) + " yaw=" + fmt(l.getYaw()));
-            memo.put("formation.settled", at);
         }));
+        // Settle for 5 s after the rotation check (units keep walking to their slots until they are at rest), then
+        // measure 3 s with the leader still.
+        s.add(pause(100));
+        s.add(verify(() -> memo.put("formation.settled", positions(liveArmy()))));
         s.add(pause(60));
         s.add(verify(() -> {
             @SuppressWarnings("unchecked")
