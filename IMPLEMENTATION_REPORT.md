@@ -17,7 +17,7 @@ A green CI run is not a substitute for these labels. Compilation is not implemen
 
 - Java 21. Paper 1.21.11-R0.1-SNAPSHOT build 133 (pinned, offline mode on the test server). Citizens 2.0.42 build 4200 (official dist). Sentinel 2.9.4 build 534 (installed on the test server; the plugin does not use it).
 - Test client: Mineflayer 4.39.1 (exact pin, locked in `scripts/ci/test-player/package-lock.json`, installed with `npm ci`). Requires Node.js 22 (CI uses `actions/setup-node` with node 22). Mineflayer's own tested-version list includes Minecraft 1.21.11; this was not separately verified beyond the CI runs listed below.
-- WorldEdit is not on the test server. `worldedit-core` 7.3.19 is a compile-time API only.
+- WorldEdit is not used and is not installed on the test server. It is not a dependency and no check requires it.
 - The build sandbox cannot run Java, Maven, or Paper. All compilation and tests run in GitHub Actions.
 
 ## Evidence used in this report
@@ -72,7 +72,7 @@ Status: `IMPLEMENTED_AND_LIVE_VERIFIED`. Location: `scripts/ci/test-player/`, `s
 | Army isolation (phase-level) | IMPLEMENTED_AND_LIVE_VERIFIED | `FriendlyFireProtection`, `CombatManager.candidate` | `ArmyIsolationTest` (5) | see isolation rows above | — |
 | Skin configuration and failure path | IMPLEMENTED_AND_LIVE_VERIFIED | `NullSkinManager` | — | `skin.failure.handled` | — |
 | Skin applied and visible to a client | NOT_IMPLEMENTED (verification not possible yet) | `NullSkinManager` (no signed texture configured) | — | `skin.black.applied` NOT_TESTED | No signed texture in the repo or on the test server. Client-side appearance is not checked by the client (Mineflayer does not render). |
-| Schematic parsing and physical construction | IMPLEMENTED_AND_LIVE_VERIFIED for `ft-wall` and `ft-stair` (phase 11) | `construction/*`: own Sponge v2/v3 reader, plan, queue, `BuildManager`, `BlockPlacementController` | 183 unit tests in total, including the construction suites (CI `52988388326`) | phase 11, CI `52988388326` on `369ac03`: `construction.wall.world-matches-plan` and `construction.stair.world-matches-plan` PASS (`incomplete=0 mismatches=0`), placement within reach, orientation, cooperation, cancel, pause and resume, rejection checks. `construction.physical.placement` (phase 1, WorldEdit) stays NOT_TESTED. | Three phase 11 checks NOT_TESTED: combat pause, restart restore, removal reassignment. Only the test fixtures are verified, not general schematics. Restart restore is not live-verified. See the section "Physical schematic construction". |
+| Schematic parsing and physical construction | IMPLEMENTED_AND_LIVE_VERIFIED for `ft-wall` and `ft-stair` (phases 11–15) | `construction/*`: own Sponge v2/v3 reader, plan, queue, `BuildManager`, `BlockPlacementController` | 192 unit tests in total (CI `52998280420`), including `BuildLifecycleTest` (9) | phase 11: world matches plan for both fixtures, orientation, reach, cooperation, cancel, pause and resume. Lifecycle: `construction.combat.pause-and-resume` (phase 12), `construction.reassign.unavailable-npc` (phase 13), `construction.restart.restore` (phases 14–15). | Only `ft-wall` and `ft-stair` are verified live; general schematics are not. A solid wrong block is never destroyed (by design) and is not live-tested. Unloaded-chunk restore is code-evidenced only. See "Construction lifecycle completion". |
 | Void Link isolation for a second leader | NOT_TESTED | `ArmyRegistryTest` only | 1 test | `void-link.other-leader-isolated` NOT_TESTED: the harness has one Void Link army in phase 2. | Needs a second army in phase 2. |
 | CI pipeline and reporting | IMPLEMENTED_AND_LIVE_VERIFIED | `.github/workflows/build.yml`, `scripts/ci/publish_check.py` | — | Unit and functional check runs published with full text; functional totals checked against per-phase `checks=` counts. | Job logs and artifact blobs are not downloadable from the build sandbox; check runs are the reporting channel. |
 | FOLLOW: real Citizens navigation, spacing, re-path, chunk crossing | IMPLEMENTED_AND_LIVE_VERIFIED | `core/UnitNavigator.drive`, `core/PathProgress`, `ArmyManager.tickMovement`/`moveBot` | `PathProgressTest` (7), `MovementPolicyTest` (3) | `behaviour.follow.*` (leader moved 12.95 blocks, units moved 11.72 minimum, spacing 2.25, continues after the chunk crossing at x=96, repath after the second walk), `behaviour.resume.*` | Leader disconnect and reconnect during FOLLOW not tested. Only the flat test world. |
@@ -89,16 +89,25 @@ Status: `IMPLEMENTED_AND_LIVE_VERIFIED`. Location: `scripts/ci/test-player/`, `s
 | Ranged (crossbow) | NOT_IMPLEMENTED | — | — | — | Decision: not assigned yet; no crossbow is equipped. |
 | Totem activation modes (summary) | IMPLEMENTED_AND_LIVE_VERIFIED, except the NOT_TESTED items named in the activation-mode section | see the two rows above | `VoidLinkModeTest` | phases 9 and 10 | see the activation-mode section |
 
-## NOT_TESTED checks in the latest run (`52102021894`)
+## NOT_TESTED checks in the latest run (`52998280420`, commit `f6bd355`)
 
-- `construction.physical.placement`: the phase 1 check is for a WorldEdit runtime, which is not installed. Physical construction is live-verified by phase 11 (`construction.wall.world-matches-plan`, `construction.stair.world-matches-plan`). The phase 1 check is kept as NOT_TESTED and is not renamed.
+- `skin.black.applied`: prerequisite `skins.texture` and `skins.signature` (a valid signed texture). None is configured or available offline, so CI cannot apply or observe the skin.
+- `void-link.restart-with-three-armies`: prerequisite a phase that starts three armies, restarts the server on the same directory, and checks isolation after the restart. Phase 8 does not restart the server.
+- `mode.totem-destroyed.transfer-by-pickup`: prerequisite a second Mineflayer client that walks onto a dropped Totem and picks it up. The test client does not drive that movement yet.
+- `admin.tab-completion.permission-aware`: prerequisite a `tab_complete` exchange in the test client and the harness.
+
+Removed in this milestone: `construction.physical.placement` (WorldEdit runtime, obsolete) and the three lifecycle NOT_TESTED items, which now pass (`construction.combat.pause-and-resume`, `construction.reassign.unavailable-npc`, `construction.restart.restore`).
+
+## NOT_TESTED checks in an earlier run (`52102021894`, historical)
+
+- `construction.physical.placement`: the phase 1 check was for a WorldEdit runtime, which is not installed. Superseded: the check was removed in `f6bd355`.
 - `sentinel.integration` is no longer NOT_TESTED: it is replaced by the `sentinel.autonomy.*` checks, which pass on Sentinel 2.9.4.
 - `skin.black.applied`: needs `skins.texture` and `skins.signature` set to a valid signed texture. None is configured or available offline.
 - `void-link.other-leader-isolated`: needs a second army in phase 2.
 
 ## Blockers
 
-1. **WorldEdit / FAWE runtime.** Not required any more. Construction uses its own reader and NPC tasks, and WorldEdit was removed from `pom.xml` and `plugin.yml`. The phase 1 check `construction.physical.placement` stays NOT_TESTED because no WorldEdit runtime is installed on the test server.
+1. **WorldEdit / FAWE runtime.** Resolved: it is not a blocker and not a requirement. Construction uses its own reader and NPC tasks, WorldEdit is not in `pom.xml` or `plugin.yml`, and the obsolete check `construction.physical.placement` was removed in `f6bd355`.
 2. **Signed skin texture.** No signed texture is configured. Applying a skin and checking client-side appearance is not possible without one.
 
 ## Army behaviour architecture (Priority 1)
@@ -124,7 +133,7 @@ Not done in this milestone, in priority order:
 4. Totem modes (Priority F): TOTEM_DESTROYED and ADMIN_RECALL are live-verified in phases 9 and 10 (see the activation-mode section). Two items stay NOT_TESTED: a pickup transfer of a dropped Totem by another player, and tab completion for `voidlink`.
 5. Skins (Priority G): a valid signed texture fixture and production source; apply, restart restore, and client receipt. Blocked by the missing signed texture.
 6. Ranged (Priority G): the crossbow decision is not made; no crossbow is equipped; no ranged combat mode exists.
-7. Construction stays BLOCKED (see Blockers).
+7. Construction: live-verified for `ft-wall` and `ft-stair`, including combat, reassignment and restart. General schematics beyond these fixtures are not verified.
 
 ## Diagnostics
 
@@ -522,7 +531,7 @@ Run `52988388326` on `369ac03`: https://github.com/supersuperconsolinosteffo-tec
 ### NOT_TESTED in phase 11 (with prerequisites)
 
 - `construction.combat.pause-and-resume`: needs a scripted zombie attack on a builder during a running build. The harness does not yet script the attack, and it must check that BUILD is interrupted and resumes after combat.
-- `construction.restart.restore`: needs a second server run on the same data directory with an unfinished build. The restart phase must re-check every completed block against the world and must not re-place it.
+- (Superseded: all three are live-verified in `f6bd355`, see "Construction lifecycle completion".) `construction.restart.restore`: needs a second server run on the same data directory with an unfinished build. The restart phase must re-check every completed block against the world and must not re-place it.
 - `construction.reassign.unavailable-npc`: needs one builder removed through the regular path while the other keeps building, and a check that the removed builder's claim returns to the queue.
 
 ### Unit evidence (separate from live)
@@ -532,9 +541,58 @@ Run `52988388326` on `369ac03`: https://github.com/supersuperconsolinosteffo-tec
 ### Limitations
 
 - Only the two fixtures `ft-wall` and `ft-stair` are verified live. `ft-tower` is verified only up to the cancel point. General schematics are not verified live.
-- Restart restore, combat pause and resume during construction, and reassignment after NPC removal are not live-verified (see NOT_TESTED above). Persisted completion is re-checked against the world by the restore code path, but this path is not exercised live yet.
+- (Superseded in `f6bd355`: live-verified, see "Construction lifecycle completion".) Restart restore, combat pause and resume during construction, and reassignment after NPC removal were not live-verified at `369ac03`. Persisted completion is re-checked against the world by the restore code path, but this path is not exercised live yet.
 - The placement material is virtual. NPCs do not consume inventory.
 - Block entities are rejected. Rotation is supported in 90-degree steps. The stored offset is recorded but not applied; the leader chooses the origin.
-- The phase 1 check `construction.physical.placement` (WorldEdit) stays NOT_TESTED. It is not renamed or removed.
+- (Superseded in `f6bd355`.) The phase 1 check `construction.physical.placement` (WorldEdit) was removed, and `construction.physical.npc-placement` (phase 11) replaces it.
 - The diagnostics artifact (`functional-diagnostics`) could not be downloaded (EOF). All evidence above comes from check-run text.
 - Builder stalls are bounded by the watchdog and the repath limit. Each failed attempt records its reason in the server log and in the phase 11 snapshot (`lastFailure`, `lastFault`, `step`).
+
+## Construction lifecycle completion (current milestone)
+
+Starting point: `38557d5` (CI `52990268155`: unit 183/183; functional 368 total, 360 PASS, 0 FAIL, 8 NOT_TESTED).
+
+Final verified code: `f6bd355`. CI run `52998280420` (success): https://github.com/supersuperconsolinosteffo-tech/TOTEMOFNULL/actions/runs/52998280420
+
+### Commits and CI runs
+
+| Commit | Change | CI run | Unit | Functional total / PASS / FAIL / NOT_TESTED |
+|---|---|---|---|---|
+| `a1fdb3d` | Lifecycle checks (phases 12–15), `BuildLifecycleTest`, chunk load before the restore check | `52995815125` | failed: 1 unit test (test defect, fixed below) | not run (skipped after the unit failure) |
+| `b856975` | Unit test fix: the claim and the completion use the same bot | `52995922059` | 192/192 | 424 / 418 / 2 / 4 (phase 15 only, see below) |
+| `f6bd355` | Restart check reads the saved count from the state file; phase 15 clears its client control directory | `52998280420` | **192/192** | **434 / 430 / 0 / 4** |
+
+### What was implemented and verified live
+
+- **Combat pause and resume (`construction.combat.pause-and-resume`, phase 12).** A real zombie damage event (4.0) hits an army member after 3 blocks are placed. Checks: the attacker becomes the army's target, the session pauses with reason `COMBAT`, both builders are in `COMBAT`, claims and in-progress tasks are released (`claimed=0 inProgress=0`), no navigation owned by BUILD exists, no placement happens during the 200-tick combat window (`placedAtAttack=3 now=3`), the finished blocks are untouched, the attacker is removed, and the builders return to `BUILD` (`paused=false states=[BUILD, BUILD]`). Construction resumes, all 24 blocks are placed, and no finished block is placed again (`repeated=0`). The final world matches the plan (`tasks=24 incomplete=0 mismatches=0`). The placement reach was 4.50 against a limit of 4.5, so the value sits exactly at the limit, which is allowed.
+- **Unavailable builder reassignment (`construction.reassign.unavailable-npc`, phase 13).** After 4 blocks are placed, the builder that holds an in-progress claim and has placed a block takes real NPC damage (1000). The death listener removes the unit through `ArmyManager.removeDeadBot`. Checks: `bots=1` after removal, the victim owns no task (`victimOwnsNothing=true`), the survivor completes the victim's task (`placementsOnTask=1 status=COMPLETED`), the build completes with `placed=24 failed=0`, no placement by the victim after removal (`placementsAfterDeath=0`), the world matches the plan, and each task has one placement (`placements=24 distinctTasks=24`).
+- **Restart restore (`construction.restart.restore`, phases 14 and 15).** Phase 14 places 10 blocks, pauses through `/null build pause` (reply captured), and writes the expected army, bot and NPC identities. Two completed blocks are then changed in the world: one to air (a missing block), one to water (a wrong, replaceable block). Shutdown saves the army and the paused session. Phase 15, on the same data directory, checks: the same army and two bots (`npcs=[0, 1]`), one army and one session (no duplicates), the pause restored (`reason=MANUAL`), and the saved progress checked against the world (`restoredCompleted=8 saved=10 missingRequeued=true wrongRequeued=true`). After `/null build resume` the build completes with `placed=16 failed=0`, no finished block is placed again (`placedAgainAfterRestore=0`), the world matches the plan (`tasks=24 incomplete=0 mismatches=0`), and the session is removed at the end.
+- **Physical check (phase 11).** `construction.physical.npc-placement` replaces the obsolete WorldEdit check. It passes with `placedByNpc=24+3`: both fixtures are complete, every planned block matches the world, and every placed block came from an NPC task.
+
+### Reliability review (task ownership, persistence, cancellation, chunk loading)
+
+- **Fixed: unloaded-chunk requeue on restore.** `BlockPlacementController.matches` returns false when the chunk is not loaded. Restore would then requeue finished work and place it again. `BuildManager.verifyCompleted` now loads the chunk before the comparison. This is evidenced by reading the code. It is **not** live-tested: the restart fixture's chunks are loaded when the check runs.
+- **Reviewed, no change needed:** `setSite(null)` releases the reservation; `releaseAll` keeps COMPLETED work and drops claims; `releaseBot` releases claims and reservations; a rejected site persists until the task changes; `snapshotProgress` stores only COMPLETED and FAILED tasks; `requeue` only accepts COMPLETED tasks; a restored pause is re-applied through `builds.pause`; during combat no BUILD-owned navigation exists.
+- **Test defects fixed (not product defects):** the snapshot unit test used a different bot for `markInProgress` and `complete` (`b856975`). The restart check read the saved count from a field that is only set in the phase 14 server run (`f6bd355`). Phase 15 reused stale client control state from phase 14 (`f6bd355`).
+
+### Unit evidence
+
+- Unit tests: total=192, PASS=192, FAIL=0, SKIPPED=0 (CI `52998280420`). The baseline of 183 gains 9 tests in `BuildLifecycleTest`: removed builder releases its claim, another builder claims the released task, `releaseAll` keeps completed work, a null site releases the reservation, a failed site stays rejected until the task changes, a rejected null site is harmless, restored progress requeues only failing COMPLETED tasks, the snapshot keeps only durable progress, and `lastStep` tracks the latest decision.
+
+### Functional totals and NOT_TESTED (CI `52998280420`, commit `f6bd355`)
+
+- Total 434, PASS 430, FAIL 0, NOT_TESTED 4.
+- Compared with 368 total at `38557d5`: net +66 checks. Phases 12–15 add the lifecycle checks, and phase 11 gains `construction.physical.npc-placement`. `construction.physical.placement` (obsolete WorldEdit check) is removed. The three lifecycle NOT_TESTED items are now PASS and are no longer NOT_TESTED.
+- Remaining NOT_TESTED, with prerequisites:
+  - `skin.black.applied`: needs `skins.texture` and `skins.signature` with a valid signed texture. None is configured or available offline.
+  - `void-link.restart-with-three-armies`: needs a phase that starts three armies, restarts on the same directory, and checks isolation. Phase 8 does not restart the server.
+  - `mode.totem-destroyed.transfer-by-pickup`: needs a second Mineflayer client that walks onto a dropped Totem and picks it up. The test client does not drive that movement.
+  - `admin.tab-completion.permission-aware`: needs a `tab_complete` exchange in the test client and the harness.
+
+### Limitations
+
+- Only `ft-wall` and `ft-stair` are verified live, and the lifecycle checks use `ft-wall` only.
+- A solid wrong block is never destroyed (by design, `BLOCKED`). It is not live-tested, so a restore that finds a solid wrong block is not evidenced.
+- The unloaded-chunk restore fix is code-evidenced only (see the review above).
+- Combat during a restart, and removal of more than one builder, are not live-tested. The reassignment check removes one of two builders.
+- The placement material is virtual. NPCs do not consume inventory.

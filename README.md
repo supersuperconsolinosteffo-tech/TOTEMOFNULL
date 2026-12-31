@@ -2,7 +2,7 @@
 
 A Paper plugin for Minecraft 1.21.11 that adds a Totem of Null, a Void Link mechanic, and a NULL NPC army built on Citizens.
 
-**Status: partially implemented.** Live-verified in CI: real-client play, leader melee assist and defense, army isolation, chunk tickets, rank equipment, commands and permissions, the real Totem resurrection path, and Void Link cleanup. Physical schematic construction is live-verified in CI for two fixtures (phase 11): NPCs place every block of `ft-wall` and `ft-stair` and the world matches the plan. Not yet done: construction restart restore, combat pause during construction, reassignment after NPC removal, skin visibility, and multi-army stress tests. The authoritative per-area status, with the evidence for each claim, is in [IMPLEMENTATION_REPORT.md](IMPLEMENTATION_REPORT.md). Status labels used everywhere: `IMPLEMENTED AND VERIFIED`, `IMPLEMENTED BUT NOT LIVE-VERIFIED`, `PARTIALLY IMPLEMENTED`, `BLOCKED`, `NOT IMPLEMENTED`.
+**Status: partially implemented.** Live-verified in CI: real-client play, leader melee assist and defense, army isolation, chunk tickets, rank equipment, commands and permissions, the real Totem resurrection path, and Void Link cleanup. Physical schematic construction is live-verified in CI for two fixtures (phases 11–15): NPCs place every block of `ft-wall` and `ft-stair` and the world matches the plan, including combat pause and resume, reassignment after a builder is removed, and restart restore with re-checking of the saved progress. Not yet done: skin visibility, multi-army stress tests, and construction of general schematics beyond these fixtures. The authoritative per-area status, with the evidence for each claim, is in [IMPLEMENTATION_REPORT.md](IMPLEMENTATION_REPORT.md). Status labels used everywhere: `IMPLEMENTED AND VERIFIED`, `IMPLEMENTED BUT NOT LIVE-VERIFIED`, `PARTIALLY IMPLEMENTED`, `BLOCKED`, `NOT IMPLEMENTED`.
 
 ## Requirements
 
@@ -11,7 +11,7 @@ A Paper plugin for Minecraft 1.21.11 that adds a Totem of Null, a Void Link mech
 - Paper 1.21.11, build 133
 - Citizens 2.0.42 (official dist, build 4200)
 - Sentinel 2.9.4 (build 534): detected and version-gated at enable. Autonomous Sentinel targeting is disabled for NULL units (the `SentinelTrait` is never left on a NULL NPC) because Sentinel's damage handling altered combat in live testing. Live verified by a real zombie hit: no Sentinel decision, damage applied (see IMPLEMENTATION_REPORT.md).
-- WorldEdit / FastAsyncWorldEdit: not used and not required. Construction reads Sponge `.schem` files with its own reader and places blocks only through NPC tasks. The old WorldEdit-based check `construction.physical.placement` stays NOT_TESTED because it needs a WorldEdit runtime that is not installed; it is superseded by the phase 11 live checks.
+- WorldEdit / FastAsyncWorldEdit: not used, not installed on the test server, and not required. Construction reads Sponge `.schem` files with its own reader and places blocks only through NPC tasks. The former WorldEdit-based check was removed and replaced by `construction.physical.npc-placement` (phase 11).
 
 ## Build
 
@@ -77,7 +77,7 @@ An authorized leader runs `/null build <schematic>`. The plugin reads the file, 
 
 **Limits (`building.*` in `config.yml`).** `max-schematic-bytes` (16 MB), `max-schematic-dimension` (64, 1–256), `max-schematic-blocks` (4096, 1–100000), `max-concurrent-builders` (4, 1–16), `max-navigation-requests-per-tick` (4, 1–64). Placement reach is 4.5 blocks from the NPC's real eye position. The material is virtual: NPCs do not consume inventory.
 
-**Evidence and limits.** Live evidence: phase 11 in CI (see `IMPLEMENTATION_REPORT.md`, section "Physical schematic construction"). Not yet live-verified: restart restore, combat pause and resume during construction, and reassignment after a builder is removed. Those three checks are NOT_TESTED and state their prerequisites in the harness.
+**Evidence and limits.** Live evidence: phase 11 (fixtures and rejections), and phases 12–15 (lifecycle: combat pause and resume, reassignment after a removed builder, restart save and restore). See `IMPLEMENTATION_REPORT.md`, sections "Physical schematic construction" and "Construction lifecycle completion". Not live-verified: a solid wrong block (it is blocked by design, never destroyed), an unloaded-chunk restore, and general schematics beyond `ft-wall` and `ft-stair`.
 
 ## Commands and permissions
 
