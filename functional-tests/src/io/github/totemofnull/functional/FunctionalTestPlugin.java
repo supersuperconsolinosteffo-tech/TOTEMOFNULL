@@ -2070,8 +2070,9 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 if (modeDrop != null) {
                     // The leader stands next to the drop, and vanilla lets it pick the item up after the short pickup
                     // delay. A pickup removes the entity without a fire, so the fire scenarios need the item to stay.
-                    modeDrop.setPickupDelay(72000);
-                    check("mode.drop.pickup-blocked", modeDrop.getPickupDelay() >= 72000,
+                    // Paper stores the delay as a short, so 32767 ticks (about 27 minutes) is the longest value.
+                    modeDrop.setPickupDelay(32767);
+                    check("mode.drop.pickup-blocked", modeDrop.getPickupDelay() >= 32767,
                             "pickupDelay=" + modeDrop.getPickupDelay());
                 }
                 check("mode.drop.not-triggered", noTrigger(before, client),
