@@ -47,6 +47,7 @@ public final class BuildSession {
     private final Map<UUID, Integer> repaths = new HashMap<>();
     private final Map<UUID, Integer> idleChecks = new HashMap<>();
     private String lastFault = "none";
+    private String lastFailure = "none";
     private final Map<UUID, Integer> builtBy = new HashMap<>();
     private final List<Placement> placements = new ArrayList<>();
 
@@ -187,6 +188,11 @@ public final class BuildSession {
     public void recordFault(String fault) { lastFault = fault; }
 
     public String lastFault() { return lastFault; }
+
+    /** Records the reason of the most recent failed attempt, with the block and the world state. */
+    public void recordFailure(String reason) { lastFailure = reason; }
+
+    public String lastFailure() { return lastFailure; }
 
     /** Counts one builder check for the bot's current task without a placement. Returns the new count. */
     public int touchIdle(UUID bot) {

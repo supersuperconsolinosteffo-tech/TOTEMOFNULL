@@ -312,7 +312,7 @@ public final class BuildManager {
                 "Construction: builder step failed for " + bot.username() + "; the attempt is counted as failed.", ex);
         BuildTaskQueue.Task task = session.currentTask(bot.id());
         if (task != null) {
-            failTask(session, bot, task);
+            failTask(session, bot, task, "watchdog after " + BUILDER_IDLE_LIMIT + " checks");
         }
     }
 
@@ -356,13 +356,13 @@ public final class BuildManager {
             session.resetProgress(bot.id());
             armies.navigator().releaseOwnedBy(bot.id(), npc, MovementPolicy.Owner.BUILD);
             if (session.incrementRepaths(bot.id()) > MAX_REPATHS) {
-                failTask(session, bot, task);
+                failTask(session, bot, task, "no standing site");
             }
             return;
         }
         World world = session.origin().getWorld();
         if (self.getWorld() != world) {
-            failTask(session, bot, task);
+            failTask(session, bot, task, "out of reach " + String.format(java.util.Locale.ROOT, "%.2f", eyes(self).distance(center)) + " from eyes");
             return;
         }
         int[] site = session.site(bot.id());
@@ -371,7 +371,7 @@ public final class BuildManager {
             if (site == null) {
                 // No usable standing spot right now: count it like a failed approach so the task cannot stall forever.
                 if (session.incrementRepaths(bot.id()) > MAX_REPATHS) {
-                    failTask(session, bot, task);
+                    failTask(session, bot, task, "placed but world shows " + worldState(world, center));
                 }
                 return;
             }
@@ -399,7 +399,7 @@ public final class BuildManager {
             // Out of reach from the real position: choose another spot. Counted, so this cannot repeat forever.
             session.setSite(bot.id(), null);
             if (session.incrementRepaths(bot.id()) > MAX_REPATHS) {
-                failTask(session, bot, task);
+                failTask(session, bot, task, "already present but world shows " + worldState(world, center));
             }
             return;
         }
@@ -421,7 +421,7 @@ public final class BuildManager {
                     session.recordPlacement(task, bot.id(), now, distance);
                     session.setCurrentTask(bot.id(), null);
                 } else {
-                    failTask(session, bot, task);
+                    failTask(session, bot, task, "placement outcome " + outcome + " at " + worldState(world, center));
                 }
             }
             case ALREADY_PRESENT -> {
@@ -430,7 +430,7 @@ public final class BuildManager {
                     session.recordVerifiedExisting();
                     session.setCurrentTask(bot.id(), null);
                 } else {
-                    failTask(session, bot, task);
+                    failTask(session, bot, task, "builder in another world");
                 }
             }
             case SKIPPED_AIR -> {
@@ -438,7 +438,7 @@ public final class BuildManager {
                 session.recordSkipped();
                 session.setCurrentTask(bot.id(), null);
             }
-            default -> failTask(session, bot, task);
+            default -> failTask(session, bot, task, "placement outcome " + outcome + " at " + worldState(world, center));
         }
     }
 
@@ -481,14 +481,20 @@ public final class BuildManager {
         armies.navigator().releaseOwnedBy(bot.id(), npc, MovementPolicy.Owner.BUILD);
         if (attempts > MAX_REPATHS) {
             session.setSite(bot.id(), null);
-            failTask(session, bot, task);
+            failTask(session, bot, task, "repath limit reached");
         }
     }
 
-    /** Records a failed attempt: the task returns to PENDING while retries remain, otherwise it is FAILED. */
-    private void failTask(BuildSession session, Bot bot, BuildTaskQueue.Task task) {
-        plugin.getLogger().info("Construction: attempt at " + task.x() + "," + task.y() + "," + task.z() + " by "
-                + bot.username() + " failed; retries so far " + task.retries());
+    /** The block state at a location, for failure diagnostics. */
+    private static String worldState(World world, Location at) {
+        return world == null ? "no-world" : world.getBlockAt(at).getBlockData().getAsString();
+    }
+
+    /** Records a failed attempt with its reason: the task returns to PENDING while retries remain, otherwise FAILED. */
+    private void failTask(BuildSession session, Bot bot, BuildTaskQueue.Task task, String reason) {
+        session.recordFailure(bot.username() + " at " + task.x() + "," + task.y() + "," + task.z() + ": " + reason);
+        plugin.getLogger().warning("Construction: attempt at " + task.x() + "," + task.y() + "," + task.z() + " by "
+                + bot.username() + " failed (" + reason + "); retries so far " + task.retries());
         session.queue().fail(task, bot.id());
         if (task.status() == BuildTaskQueue.Status.FAILED) {
             session.recordFailed();
