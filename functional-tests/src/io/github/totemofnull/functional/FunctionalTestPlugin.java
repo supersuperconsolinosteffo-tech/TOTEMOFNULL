@@ -1791,13 +1791,13 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         // Summary of the three-leader Void Link sequence: A and B were each removed by their own activation, C is intact.
         boolean aGone = host.armies().army(a.id()).isEmpty();
         boolean bGone = host.armies().army(b.id()).isEmpty();
-        boolean cIntact = host.armies().army(c.id()).isPresent() && c.bots().size() == 2
+        boolean cHeldAtSummary = host.armies().army(c.id()).isPresent() && c.bots().size() == 2
                 && c.bots().stream().allMatch(bt -> {
                     NPC npc = host.armies().npc(bt);
                     return npc != null && npc.isSpawned() && host.tickets().holds(bt.id());
                 });
-        check("void-link.other-leader-isolated", aGone && bGone && cIntact,
-                "removedA=" + aGone + " removedB=" + bGone + " intactC=" + cIntact + " " + armyEvidence("C", c));
+        check("void-link.other-leader-isolated", aGone && bGone && cHeldAtSummary,
+                "removedA=" + aGone + " removedB=" + bGone + " intactC=" + cHeldAtSummary + " " + armyEvidence("C", c));
         notTested("void-link.restart-with-three-armies", "the three-army Void Link run does not restart the server; "
                 + "restart-restored multi-army isolation needs a phase that restarts with three armies");
         // Quit the clients first so no Player keeps a reference to the army being removed.
