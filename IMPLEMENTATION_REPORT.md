@@ -430,7 +430,7 @@ Exactly one mode is active, from `totem.void-link-mode`. `ACTIVATION_ONLY` is th
 | `TOTEM_DESTROYED` | a `PlayerDeathEvent` in which a bound Totem the player held is absent from the drops (Curse of Vanishing), or a dropped bound Totem killed by fire or lava | a resurrection (pop), moves, stores, drops, vanilla Totems, another leader's Totem, stale or unowned tags |
 | `ADMIN_RECALL` | `/null voidlink <canonical-leader-uuid>` run by a sender with `totemofnull.admin` | every Totem event |
 
-### TOTEM_DESTROYED: event sequence (phase 9, CI run `52958908753` on `7aef57e`)
+### TOTEM_DESTROYED: event sequence (phase 9, CI run `52963410420` on `126a135`)
 
 The server runs with `totem.void-link-mode: TOTEM_DESTROYED` in a fresh directory. The harness records the Bukkit events itself (`ModeEventRecorder`) and checks the outcome against the registry, Citizens and the chunk tickets.
 
@@ -438,6 +438,8 @@ The server runs with `totem.void-link-mode: TOTEM_DESTROYED` in a fresh director
 2. It is dropped with the real drop-stack packet. The recorder logs `PlayerDropItemEvent bound=true`. No trigger.
 3. Fire, one tick of burning (`EntityDamageEvent` `FIRE_TICK`, 1.00). The item survives and nothing is triggered.
 4. Fire until removal. The recorder logs repeated `FIRE_TICK` hits of 1.00. The item is removed and exactly one Void Link runs (`executions` 0 to 1). Army A is removed, its NPCs are destroyed and its tickets are released. Armies B and C are intact.
+
+The dropped item is given the longest pickup delay Paper accepts (32767 ticks, checked by `mode.drop.pickup-blocked`). The leader stands beside the drop, and in one run (CI `52960426091`) it picked the item up before the fire step. A pickup removes the entity without a fire, so the fire checks failed for that reason only. The delay was added to fix that race, and the next run (`52963410420`) passed.
 5. Leader C dies holding three copies: one bound to leader B, one with a stale army tag, one with no owner tag. The recorder logs `inventoryBound=2 dropsBound=0`. No Void Link runs and B and C are intact.
 6. Leader B dies holding its own Curse-of-Vanishing Totem. The recorder logs `inventoryBound=1 dropsBound=0`. Exactly one Void Link runs and B is removed. C is intact.
 7. Leader C dies holding a bound Totem with the curse removed. The recorder logs `inventoryBound=1 dropsBound=1`, so the Totem is in the drops. No Void Link runs and C is intact.
@@ -448,7 +450,7 @@ Holding a bound Totem in either hand changes the outcome. Vanilla pops it on let
 
 Exactly-once: a single burning item can produce several `FIRE_TICK` events, and each schedules one check for the next tick. The first executed Void Link removes the army from the registry, and `VoidLinkManager.trigger` returns at once for an army that is no longer registered. The phase verifies the result as `executions` 0 to 1, checked 40 ticks after removal.
 
-### ADMIN_RECALL (phase 10, CI run `52958908753` on `7aef57e`)
+### ADMIN_RECALL (phase 10, CI run `52963410420` on `126a135`)
 
 - Permission: the administrator (`FtAdmin`) is not an operator. It receives `totemofnull.admin` through a Bukkit permission attachment (`op=false hasPermission=true`). The plain player (`FtPlain`) has neither (`op=false hasPermission=false`).
 - Denial: `FtPlain` runs `/null voidlink <A-uuid>` through chat and receives `Missing permission totemofnull.admin.`. Army A is intact and no Void Link runs.
@@ -462,10 +464,11 @@ Exactly-once: a single burning item can produce several `FIRE_TICK` events, and 
 
 Three leaders with independent armies were used in both phases. Phase 9: A's Void Link left B and C intact, B's left C intact, and C's cross-owner death left B and C intact. Phase 10: recalling A left B and C intact, and recalling B left C intact and operational.
 
-### Functional totals (CI run `52958908753`, commit `7aef57e`)
+### Functional totals (CI run `52963410420`, commit `126a135`)
 
-- Unit tests: total=153, PASS=153, FAIL=0, SKIPPED=0.
-- Functional: total=311, PASS=306, FAIL=0, NOT_TESTED=5.
+- Unit tests: total=153, PASS=153, FAIL=0, SKIPPED=0 (CI `52963410420`, commit `126a135`).
+- Functional: total=312, PASS=307, FAIL=0, NOT_TESTED=5 (CI `52963410420`, commit `126a135`).
+- Earlier runs on this milestone, in order: `52957184753` (`11ebcfb`) failed to compile the harness; `52957526922` (`509c76e`) failed 5 checks, caused by the hotbar Totem popping in the main hand (fixed by moving it out of the hands before each death); `52958908753` (`7aef57e`) passed with total=311 PASS=306 FAIL=0 NOT_TESTED=5; `52960426091` (`2879a2d`) failed 3 fire checks from the pickup race; `52961845271` (`180361d`) failed 1 check because Paper caps the pickup delay at 32767, which the check had assumed was larger; `52963410420` (`126a135`) passed.
 - NOT_TESTED: `skin.black.applied`, `construction.physical.placement`, `void-link.restart-with-three-armies` (existing); `mode.totem-destroyed.transfer-by-pickup` and `admin.tab-completion.permission-aware` (new). Prerequisites: a second Mineflayer player must walk onto and pick up a dropped Totem, which the client does not do yet; and a `tab_complete` exchange must be added to the client and the harness.
 
 ### Limitations
