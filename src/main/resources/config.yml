@@ -29,7 +29,7 @@ formation:
   # ROWS: units stand in rows behind the leader (FOLLOW, REGROUP) or in a grid around the guard point (GUARD).
   # RING: the previous single-ring layout, kept for comparison.
   type: ROWS
-  spacing: 1.5              # blocks between neighbours in a row and between rows (1.0-4.0)
+  spacing: 2.5              # blocks between neighbours in a row and between rows (1.0-4.0); keep above the 2.0 arrival radius
   row-width: 5              # units per row (1-10)
   update-interval-ticks: 10 # how often formation goals are recalculated (5-40)
 

@@ -140,7 +140,7 @@ public final class PluginSettings {
             formation = "ROWS";
         }
         this.formationType = formation;
-        this.formationSpacing = clampDouble(c, "formation.spacing", 1.5, 1.0, 4.0, errors);
+        this.formationSpacing = clampDouble(c, "formation.spacing", 2.5, 1.0, 4.0, errors);
         this.formationRowWidth = clampInt(c, "formation.row-width", 5, 1, 10, errors);
         this.formationUpdateTicks = clampInt(c, "formation.update-interval-ticks", 10, 5, 40, errors);
 
