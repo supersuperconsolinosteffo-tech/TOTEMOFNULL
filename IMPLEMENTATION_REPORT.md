@@ -403,6 +403,18 @@ Not verified live: the removal of a stale trait. `SentinelBridge.disableAutonomy
 
 ### Repeatability and final evidence
 
-The five consecutive samples on one frozen tree, and the final CI run on the exact pushed HEAD, are recorded in the table below after they complete. Every sample is reported, including failures.
+The five consecutive samples on one frozen tree are recorded below. Every sample is reported, including failures. The final CI run on the exact pushed HEAD is recorded in the final report, not in this file, because a file cannot record the run of the commit that contains it.
 
-<!-- SAMPLE-TABLE -->
+Frozen tree `a39b501` (identical for all five; the commits differ only in their messages). Each sample is the full suite: unit tests, the complete functional harness, and all phases including Phase 8.
+
+| Sample | Commit | CI run | Unit | Functional (total / PASS / FAIL / NOT_TESTED) | PASSIVE walking window: max non-contact displacement; units ever in contact | Result |
+|---|---|---|---|---|---|---|
+| 1 | `c7a30c6` | `52950348185` | 137 / 137 | 239 / 236 / 0 / 3 | 0.00; 0 | pass |
+| 2 | `067aa29` | `52950358177` | 137 / 137 | 239 / 236 / 0 / 3 | 0.00; 2 | pass |
+| 3 | `23fbbea` | `52950378798` | 137 / 137 | 239 / 236 / 0 / 3 | 0.00; 2 | pass |
+| 4 | `19a9bac` | `52950405415` | 137 / 137 | 239 / 236 / 0 / 3 | 0.00; 2 | pass |
+| 5 | `0b7b6fc` | `52950427975` | 137 / 137 | 239 / 236 / 0 / 3 | 0.01; 2 | pass |
+
+Result: 5 of 5 pass. No sample failed, so none was superseded. The stationary-leader window (`behaviour.passive.hold-with-leader-still`) measured 0.00 in every sample. Every GUARD check passed in every sample. Phase 8 passed 34 checks in each sample, with `void-link.restart-with-three-armies` NOT_TESTED.
+
+Runs before the freeze, not samples of the frozen tree: `52949004647` on `6902917` (tree `f403fd0`, the code commit before the documentation) also passed, with 239 total, 236 PASS, 0 FAIL, 3 NOT_TESTED, and unit 137/137. Its tree is not the frozen tree.
