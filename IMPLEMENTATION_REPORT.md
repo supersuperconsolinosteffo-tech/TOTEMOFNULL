@@ -733,7 +733,7 @@ Not automated, so not in these totals: skin persistence across respawn, promotio
   signed skin was applied and no visible skin was verified. Do not claim a black skin.
 
 ### Live formation results
-Evidence from CI runs `53036829471` (commit `a739cef`, which has the same code as `a677117`) and earlier.
+Evidence from CI runs `53036829471` (commit `a739cef`, same code as `a677117`), `53039926784` (commit `664f23d`, the final commit), and earlier runs.
 
 | Check | Result |
 | --- | --- |
@@ -741,7 +741,7 @@ Evidence from CI runs `53036829471` (commit `a739cef`, which has the same code a
 | `formation.follow.no-overlap` | PASS, minPairDistance 2.50, stackedPairs 0 |
 | `formation.follow.neighbour-spacing` | PASS, mean neighbour slot distance 2.50 (configured 2.50) |
 | `formation.follow.rotates-with-leader` | PASS, 9/9 units behind the new facing after a turn |
-| `formation.follow.rotated-slots-settle` | **FAIL** in 3 of 3 runs (1.45, 1.49, 1.67 against a 1.45 tolerance), with the leader still and 10 s allowed |
+| `formation.follow.rotated-slots-settle` | **FAIL** in 4 of 4 runs with this check (1.45, 1.49, 1.67, 1.68 against a 1.45 tolerance), with the leader still and 5–10 s allowed |
 | `formation.guard.distributed` | PASS, minPairDistance 1.66–1.73, 9 distinct cells |
 | `formation.guard.units-at-slots` | PASS, maxSlotError 1.27–1.44 |
 | `behaviour.follow.repath-after-second-move` (phase 6) | Failed once, passed once on the same code (flaky) |
