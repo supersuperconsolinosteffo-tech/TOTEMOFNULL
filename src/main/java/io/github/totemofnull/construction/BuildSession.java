@@ -49,6 +49,7 @@ public final class BuildSession {
     private String lastFault = "none";
     private String lastFailure = "none";
     private final Map<UUID, String> steps = new HashMap<>();
+    private final Map<UUID, java.util.Set<String>> rejectedSites = new HashMap<>();
     private final Map<UUID, Integer> builtBy = new HashMap<>();
     private final List<Placement> placements = new ArrayList<>();
 
@@ -121,6 +122,7 @@ public final class BuildSession {
             stuckTicks.remove(bot);
             repaths.remove(bot);
             idleChecks.remove(bot);
+            rejectedSites.remove(bot);
         } else {
             current.put(bot, task);
         }
@@ -130,6 +132,19 @@ public final class BuildSession {
     public int[] site(UUID bot) { return sites.get(bot); }
 
     /** Stores the bot's standing site. A null site releases the reservation instead of storing a null entry. */
+    /** Remembers a standing site that failed for this bot's current task, so the next search picks another. */
+    public void rejectSite(UUID bot, int[] site) {
+        if (site != null) {
+            rejectedSites.computeIfAbsent(bot, k -> new java.util.HashSet<>())
+                    .add(site[0] + "," + site[1] + "," + site[2]);
+        }
+    }
+
+    public boolean siteRejected(UUID bot, int x, int y, int z) {
+        java.util.Set<String> set = rejectedSites.get(bot);
+        return set != null && set.contains(x + "," + y + "," + z);
+    }
+
     public void setSite(UUID bot, int[] site) {
         if (site == null) {
             sites.remove(bot);

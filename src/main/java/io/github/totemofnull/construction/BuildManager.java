@@ -434,6 +434,7 @@ public final class BuildManager {
         faceTowards(self, center);
         if (eyes(self).distance(center) > PLACE_REACH) {
             // Out of reach from the real position: choose another spot. Counted, so this cannot repeat forever.
+            session.rejectSite(bot.id(), session.site(bot.id()));
             session.setSite(bot.id(), null);
             if (session.incrementRepaths(bot.id()) > MAX_REPATHS) {
                 failTask(session, bot, task, "out of reach " + String.format(java.util.Locale.ROOT, "%.2f", eyes(self).distance(center)) + " from eyes");
@@ -516,7 +517,8 @@ public final class BuildManager {
             armies.navigator().releaseOwnedBy(bot.id(), npc, MovementPolicy.Owner.BUILD);
             return;
         }
-        // A stuck approach abandons this standing site, so the next attempt chooses a fresh one.
+        // A stuck approach abandons this standing site, so the next attempt chooses a different one.
+        session.rejectSite(bot.id(), session.site(bot.id()));
         session.setSite(bot.id(), null);
         int attempts = session.incrementRepaths(bot.id());
         armies.navigator().releaseOwnedBy(bot.id(), npc, MovementPolicy.Owner.BUILD);
@@ -574,7 +576,7 @@ public final class BuildManager {
                 for (int fy = by + 1; fy >= by - 2; fy--) {
                     int x = bx + dx;
                     int z = bz + dz;
-                    if (!standable(session, world, x, fy, z, bot.id())) {
+                    if (session.siteRejected(bot.id(), x, fy, z) || !standable(session, world, x, fy, z, bot.id())) {
                         continue;
                     }
                     Location eyes = new Location(world, x + 0.5, fy + EYE_HEIGHT, z + 0.5);
