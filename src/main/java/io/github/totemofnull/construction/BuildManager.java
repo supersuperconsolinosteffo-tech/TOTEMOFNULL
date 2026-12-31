@@ -51,6 +51,8 @@ public final class BuildManager {
     static final int SITE_SEARCH_RADIUS = 3;
     private static final int STUCK_TICKS_BEFORE_RECOVERY = 60;
     private static final int MAX_REPATHS = 3;
+    /** Feet distance within which a builder that is already in placement reach may place without walking further. */
+    static final double NEAR_ARRIVAL = 1.5;
     /** Builder checks (every 2 ticks) that may pass without a placement before the attempt is counted as failed. */
     private static final int BUILDER_IDLE_LIMIT = 150;
     /** Ticks between construction passes (the build task interval). */
@@ -380,20 +382,47 @@ public final class BuildManager {
         }
         Location stand = new Location(world, site[0] + 0.5, site[1], site[2] + 0.5);
         double feet = self.getLocation().distance(stand);
-        if (feet > ARRIVAL) {
+        Location target = new Location(world, task.x() + 0.5, task.y() + 0.5, task.z() + 0.5);
+        // A builder that already has the block in placement reach stops walking. Without this, a builder one block
+        // short of its site kept navigating and never placed, which is the stall seen in the live phase 11 runs.
+        boolean inReach = eyes(self).distance(target) <= PLACE_REACH;
+        if (feet > ARRIVAL && !(feet <= NEAR_ARRIVAL && inReach)) {
             if (budget[1] <= 0) {
                 return;
             }
             budget[1]--;
-            if (navigate(session, bot, npc, task, stand, feet) != UnitNavigator.Outcome.ARRIVED) {
-                return;
+            UnitNavigator.Outcome outcome = navigate(session, bot, npc, task, stand, feet);
+            switch (outcome) {
+                case ARRIVED -> {
+                    // The navigator reports arrival. The reach check below decides whether the block is placeable.
+                }
+                case MOVING -> {
+                    return;
+                }
+                case WAITING -> {
+                    // The goal or the path is not usable right now: count it as a failed approach, so it cannot wait forever.
+                    armies.navigator().releaseOwnedBy(bot.id(), npc, MovementPolicy.Owner.BUILD);
+                    session.setSite(bot.id(), null);
+                    if (session.incrementRepaths(bot.id()) > MAX_REPATHS) {
+                        failTask(session, bot, task, "navigation kept waiting for a usable goal");
+                    }
+                    return;
+                }
+                case REFUSED -> {
+                    // The navigation owner rejected BUILD for this bot state. The task is released, not retried forever.
+                    armies.navigator().releaseOwnedBy(bot.id(), npc, MovementPolicy.Owner.BUILD);
+                    failTask(session, bot, task, "navigation refused for state " + bot.state());
+                    return;
+                }
+                default -> {
+                    return;
+                }
             }
-            // The navigator reports arrival. The reach check below decides whether the block is placeable from here.
         }
         // At the standing site: the planned block must be placed from here, after the navigation has ended.
         session.resetProgress(bot.id());
         armies.navigator().releaseOwnedBy(bot.id(), npc, MovementPolicy.Owner.BUILD);
-        Location center = new Location(world, task.x() + 0.5, task.y() + 0.5, task.z() + 0.5);
+        Location center = target;
         faceTowards(self, center);
         if (eyes(self).distance(center) > PLACE_REACH) {
             // Out of reach from the real position: choose another spot. Counted, so this cannot repeat forever.
