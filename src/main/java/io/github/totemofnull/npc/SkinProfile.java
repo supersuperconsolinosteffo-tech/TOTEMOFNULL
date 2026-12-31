@@ -1,5 +1,7 @@
 package io.github.totemofnull.npc;
 
+import io.github.totemofnull.config.PluginSettings;
+
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
@@ -11,6 +13,21 @@ import java.util.Base64;
  * creates or repairs values. A value that fails validation is rejected, and the rank falls back to armour only.
  */
 public record SkinProfile(String name, String texture, String signature) {
+
+    /**
+     * The values one rank uses before validation: its own {@code skins.ranks} entry when it has one, otherwise the
+     * default. A rank with an entry never falls back to the default, so a broken rank entry stays armour-only.
+     */
+    public record Choice(String source, String texture, String signature) {
+    }
+
+    public static Choice choose(NullRank rank, PluginSettings.SkinEntry entry, String defaultTexture,
+                                String defaultSignature) {
+        if (entry != null) {
+            return new Choice("skins.ranks." + rank.name(), entry.texture(), entry.signature());
+        }
+        return new Choice("skins.texture", defaultTexture, defaultSignature);
+    }
 
     /** Returns null when the values are well formed, otherwise the reason they are rejected. */
     public static String validate(String texture, String signature) {

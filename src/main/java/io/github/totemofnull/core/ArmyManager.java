@@ -266,7 +266,16 @@ public final class ArmyManager {
         }
         boolean regroup = bot.state() == BotState.REGROUP;
         boolean guard = !regroup && bot.state() == BotState.GUARD;
-        double arrival = regroup ? REGROUP_ARRIVAL : FOLLOW_ARRIVAL;
+        // REGROUP and RING keep their existing tolerances. ROWS formation slots use the precise formation tolerance,
+        // derived from the configured spacing, so neighbouring units do not settle on top of each other.
+        UnitNavigator.Precision precision;
+        if (regroup) {
+            precision = UnitNavigator.Precision.standard(REGROUP_ARRIVAL);
+        } else if ("ROWS".equals(settings.formationType)) {
+            precision = UnitNavigator.Precision.formation(FormationLayout.arrivalFor(settings.formationSpacing));
+        } else {
+            precision = UnitNavigator.Precision.standard(FOLLOW_ARRIVAL);
+        }
         // Every unit has its own slot. A retry keeps that slot and moves it further out, so two units never aim at one
         // spot. The slot is recalculated each pass; UnitNavigator re-paths only when the goal has moved far enough.
         IntFunction<Location> goal;
@@ -279,7 +288,7 @@ public final class ArmyManager {
             Location anchor = leader.getLocation();
             goal = attempt -> slotLocation(anchor, index, count, PathSegments.retryRadius(0, attempt));
         }
-        UnitNavigator.Outcome outcome = navigator.drive(bot, npc, MovementPolicy.Owner.MOVEMENT, goal, arrival,
+        UnitNavigator.Outcome outcome = navigator.drive(bot, npc, MovementPolicy.Owner.MOVEMENT, goal, precision,
                 settings.formationUpdateTicks);
         if (regroup && outcome == UnitNavigator.Outcome.ARRIVED) {
             bot.transitionTo(bot.mode());

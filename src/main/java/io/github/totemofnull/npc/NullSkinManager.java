@@ -26,24 +26,13 @@ public final class NullSkinManager {
         String defaultTexture = trimmed(settings.skinTexture);
         String defaultSignature = trimmed(settings.skinSignature);
         for (NullRank rank : NullRank.values()) {
-            PluginSettings.SkinEntry entry = settings.rankSkins.get(rank);
-            String source;
-            String texture;
-            String signature;
-            if (entry != null) {
-                source = "skins.ranks." + rank.name();
-                texture = entry.texture();
-                signature = entry.signature();
-            } else {
-                source = "skins.texture";
-                texture = defaultTexture;
-                signature = defaultSignature;
-            }
-            String problem = SkinProfile.validate(texture, signature);
+            SkinProfile.Choice choice = SkinProfile.choose(rank, settings.rankSkins.get(rank), defaultTexture,
+                    defaultSignature);
+            String problem = SkinProfile.validate(choice.texture(), choice.signature());
             String label = rank.name().toLowerCase(java.util.Locale.ROOT);
             if (problem == null) {
-                profiles.put(rank, new SkinProfile("null-" + label, texture, signature));
-                report.add("skin " + label + ": applied from " + source);
+                profiles.put(rank, new SkinProfile("null-" + label, choice.texture(), choice.signature()));
+                report.add("skin " + label + ": applied from " + choice.source());
             } else if (problem.equals("no texture configured")) {
                 report.add("skin " + label + ": not configured, armour-only fallback");
             } else {
@@ -67,10 +56,17 @@ public final class NullSkinManager {
         return profiles.containsKey(rank);
     }
 
-    /** Applies the rank's persistent skin to the NPC. Returns false, and changes nothing, when the rank has no valid profile. */
+    /**
+     * Applies the rank's persistent skin to the NPC. Returns false when the rank has no valid profile. Such an NPC
+     * keeps the armour-only look and is not given a skin by name: Citizens' default fetch of a skin by the NPC's name
+     * is turned off, so no request is made for it.
+     */
     public boolean applyFor(NPC npc, NullRank rank) {
         SkinProfile profile = profiles.get(rank);
         if (profile == null) {
+            SkinTrait trait = npc.getOrAddTrait(SkinTrait.class);
+            trait.setFetchDefaultSkin(false);
+            trait.setShouldUpdateSkins(false);
             return false;
         }
         npc.getOrAddTrait(SkinTrait.class).setSkinPersistent(profile.name(), profile.signature(), profile.texture());

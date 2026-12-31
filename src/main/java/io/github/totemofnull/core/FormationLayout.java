@@ -16,6 +16,27 @@ public final class FormationLayout {
     }
 
     /** Number of rows needed for {@code count} units with {@code rowWidth} units per row. */
+    /** Width of one NPC body (the player collision box, 0.6 blocks). Two units closer than this overlap. */
+    public static final double BODY_WIDTH = 0.6;
+    /** Smallest and largest arrival radius a formation slot can use. */
+    static final double MIN_ARRIVAL = 0.5;
+    static final double MAX_ARRIVAL = 2.0;
+
+    /**
+     * Arrival radius for formation slots at the given spacing. If two neighbouring units each stop within this radius
+     * of their own slot, they are at least {@code spacing - 2 * arrival} apart. Requiring that to be at least
+     * {@link #BODY_WIDTH} gives {@code arrival = (spacing - BODY_WIDTH) / 2}. The result is clamped to
+     * [{@link #MIN_ARRIVAL}, {@link #MAX_ARRIVAL}]; below a spacing of 1.6 the clamp makes the guarantee unreachable.
+     */
+    public static double arrivalFor(double spacing) {
+        return Math.max(MIN_ARRIVAL, Math.min(MAX_ARRIVAL, (spacing - BODY_WIDTH) / 2.0));
+    }
+
+    /** Lower bound on the distance between two neighbouring units that both stopped within {@code arrival}. */
+    public static double minimumNeighbourSeparation(double spacing, double arrival) {
+        return spacing - 2.0 * arrival;
+    }
+
     public static int rows(int count, int rowWidth) {
         if (count <= 0) {
             return 0;

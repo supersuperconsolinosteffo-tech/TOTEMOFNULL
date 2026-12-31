@@ -4564,8 +4564,43 @@ public final class FunctionalTestPlugin extends JavaPlugin {
 
     // ---------------------------------------------------------------- phase 16: visual identity and formations
 
-    /** Units are checked against their slot within this distance (blocks), which allows for path and body offsets. */
-    private static final double SLOT_TOLERANCE = 4.0;
+    /**
+     * A unit counts as at its slot within the formation arrival radius plus 0.5 blocks. The arrival radius is the
+     * distance at which the navigator stops a unit (see FormationLayout.arrivalFor); the 0.5 covers the position
+     * sampled at check time.
+     */
+    private double slotTolerance() {
+        return FormationLayout.arrivalFor(host.armies().settings().formationSpacing) + 0.5;
+    }
+
+    /** Distinct units closer than one body width (0.6 blocks): stacked NPCs. */
+    private static long stackedPairs(List<Location> points) {
+        long n = 0;
+        for (int i = 0; i < points.size(); i++) {
+            for (int j = i + 1; j < points.size(); j++) {
+                if (points.get(i).distance(points.get(j)) < FormationLayout.BODY_WIDTH) {
+                    n++;
+                }
+            }
+        }
+        return n;
+    }
+
+    /** Mean, over all slots, of the distance to the nearest other slot. Equals the spacing for a regular layout. */
+    private static double meanNeighbourSlotDistance(List<double[]> slots) {
+        double sum = 0;
+        for (int i = 0; i < slots.size(); i++) {
+            double nearest = Double.MAX_VALUE;
+            for (int j = 0; j < slots.size(); j++) {
+                if (i != j) {
+                    nearest = Math.min(nearest, Math.hypot(slots.get(i)[0] - slots.get(j)[0],
+                            slots.get(i)[1] - slots.get(j)[1]));
+                }
+            }
+            sum += nearest;
+        }
+        return slots.isEmpty() ? 0 : sum / slots.size();
+    }
 
     /** Largest distance between a unit and its own slot, or -1 when the counts differ. */
     private double maxSlotError(List<double[]> slots) {
@@ -4612,10 +4647,16 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             Location l = leaderNow();
             int rows = distinctRows(at, l);
             check("formation.follow.multiple-rows", rows == 2, "rows=" + rows + " for 9 units with row width 5");
-            check("formation.follow.units-at-slots", allNearFollowSlots(), "slot tolerance " + SLOT_TOLERANCE
+            check("formation.follow.units-at-slots", allNearFollowSlots(), "slotTolerance=" + fmt(slotTolerance())
                     + " maxSlotError=" + fmt(maxSlotError(followSlots(liveArmy()))));
             double minPair = minPairDistance(at);
-            check("formation.follow.no-overlap", minPair >= 0.5, "minPairDistance=" + fmt(minPair) + " (stacking limit 0.5, body width 0.6)");
+            long stacked = stackedPairs(at);
+            check("formation.follow.no-overlap", minPair >= FormationLayout.BODY_WIDTH && stacked == 0,
+                    "minPairDistance=" + fmt(minPair) + " stackedPairs=" + stacked + " (body width 0.6)");
+            double avgSlot = meanNeighbourSlotDistance(followSlots(liveArmy()));
+            double spacing = host.armies().settings().formationSpacing;
+            check("formation.follow.neighbour-spacing", Math.abs(avgSlot - spacing) <= 0.05,
+                    "meanNeighbourSlotDistance=" + fmt(avgSlot) + " configured=" + fmt(spacing));
             long behind = at.stream().filter(p -> behindLeader(p, l, 2.5)).count();
             check("formation.follow.behind-leader", behind == at.size(), "behind=" + behind + "/" + at.size());
         }));
@@ -4658,7 +4699,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             double minPair = minPairDistance(at);
             long cells = at.stream().map(p -> (long) Math.floor(p.getX()) * 100003L + (long) Math.floor(p.getZ()))
                     .distinct().count();
-            check("formation.guard.distributed", minPair >= 0.5 && cells >= 9,
+            check("formation.guard.distributed", minPair >= FormationLayout.BODY_WIDTH && stackedPairs(at) == 0 && cells >= 9,
                     "minPairDistance=" + fmt(minPair) + " distinctCells=" + cells);
             Location guard = liveArmy().guardPoint();
             double far = 0;
@@ -4667,7 +4708,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             }
             check("formation.guard.inside-radius", far <= host.armies().settings().guardRadius,
                     "farthestUnit=" + fmt(far) + " radius=" + host.armies().settings().guardRadius);
-            check("formation.guard.units-at-slots", allNearGuardSlots(), "slot tolerance " + SLOT_TOLERANCE
+            check("formation.guard.units-at-slots", allNearGuardSlots(), "slotTolerance=" + fmt(slotTolerance())
                     + " maxSlotError=" + fmt(maxSlotError(guardSlots(liveArmy()))));
         }));
 
@@ -4701,6 +4742,18 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 return npc != null && npc.getOrAddTrait(Equipment.class).get(Equipment.EquipmentSlot.HELMET) != null;
             });
             check("skin.fallback.units-keep-armour", armoured, "every unit has a helmet");
+            // Citizens SkinTrait of every unit, read through the API: no texture or signature, and no default skin fetch.
+            boolean noSkinData = liveArmy().bots().stream().allMatch(b -> {
+                NPC npc = host.armies().npc(b);
+                if (npc == null) {
+                    return false;
+                }
+                net.citizensnpcs.trait.SkinTrait trait = npc.getOrAddTrait(net.citizensnpcs.trait.SkinTrait.class);
+                return trait.getTexture() == null && trait.getSignature() == null && !trait.fetchDefaultSkin()
+                        && !trait.shouldUpdateSkins();
+            });
+            check("skin.fallback.citizens-no-skin-data", noSkinData,
+                    "SkinTrait: texture and signature null, fetchDefaultSkin false, shouldUpdateSkins false");
         }));
 
         s.add(say("killall", "/null killall"));
@@ -4770,7 +4823,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         }
         for (int i = 0; i < at.size(); i++) {
             double[] p = slots.get(i);
-            if (Math.hypot(at.get(i).getX() - p[0], at.get(i).getZ() - p[1]) > SLOT_TOLERANCE) {
+            if (Math.hypot(at.get(i).getX() - p[0], at.get(i).getZ() - p[1]) > slotTolerance()) {
                 return false;
             }
         }

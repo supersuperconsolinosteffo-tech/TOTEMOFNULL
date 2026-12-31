@@ -44,6 +44,44 @@ public final class UnitNavigator {
     /** A destination moves this far before a new path is issued, which limits path recalculation. */
     static final double REPATH_DISTANCE = 2.0;
 
+    /**
+     * Citizens' own stopping margins. The navigator stops moving toward its target once it is within
+     * {@code distanceMargin} of it, and the pathfinder aims for {@code pathDistanceMargin}. These are the Citizens
+     * defaults on b4200 (NavigatorParameters: distanceMargin 2, pathDistanceMargin 1).
+     */
+    static final double DEFAULT_DISTANCE_MARGIN = 2.0;
+    static final double DEFAULT_PATH_MARGIN = 1.0;
+    /** Repath distance for formation slots: a slot that moved this far is re-targeted, at most once per update. */
+    static final double FORMATION_REPATH = 1.0;
+    /** Pathfinder target for formation slots. Must not exceed the formation arrival radius. */
+    static final double FORMATION_PATH_MARGIN = 0.5;
+
+    /**
+     * Arrival, repath and Citizens margins for one owner's navigation. The values belong to the owner that issues the
+     * command: every issued path sets its own margins, so one owner's values never leak into another owner's paths.
+     *
+     * @param arrival        distance at which the unit counts as arrived
+     * @param repath         a goal or destination that moved this far gets a new path
+     * @param pathMargin     Citizens pathfinder target distance
+     * @param distanceMargin Citizens distance at which the navigator stops moving toward the target
+     */
+    public record Precision(double arrival, double repath, double pathMargin, double distanceMargin) {
+
+        /** The tolerances every owner used before formation precision (arrival as given). */
+        public static Precision standard(double arrival) {
+            return new Precision(arrival, REPATH_DISTANCE, DEFAULT_PATH_MARGIN, DEFAULT_DISTANCE_MARGIN);
+        }
+
+        /**
+         * Tolerances for a formation slot. The arrival radius must be at most the value given by
+         * {@code FormationLayout.arrivalFor}; the Citizens margins are set to the same radius, so the navigator stops
+         * where this class considers the unit arrived.
+         */
+        public static Precision formation(double arrival) {
+            return new Precision(arrival, FORMATION_REPATH, Math.min(FORMATION_PATH_MARGIN, arrival), arrival);
+        }
+    }
+
     private final Logger log;
     private final Map<UUID, Assignment> assignments = new HashMap<>();
 
@@ -57,6 +95,8 @@ public final class UnitNavigator {
         /** True when the aim is the final goal rather than a waypoint. */
         boolean aimIsFinal;
         Location destination;
+        /** The tolerances of the owner that issued the current path. */
+        Precision precision;
         UUID entity;
         Location lastLocation;
         final FailedPathState failedPath = new FailedPathState();
@@ -79,6 +119,13 @@ public final class UnitNavigator {
      * @param elapsedTicks   ticks since the previous pass
      */
     public Outcome drive(Bot bot, NPC npc, Owner who, IntFunction<Location> goalForAttempt, double arrival, int elapsedTicks) {
+        return drive(bot, npc, who, goalForAttempt, Precision.standard(arrival), elapsedTicks);
+    }
+
+    /** Like {@link #drive(Bot, NPC, Owner, IntFunction, double, int)}, with the owner's full tolerances. */
+    public Outcome drive(Bot bot, NPC npc, Owner who, IntFunction<Location> goalForAttempt, Precision precision,
+                         int elapsedTicks) {
+        double arrival = precision.arrival();
         if (!MovementPolicy.accepts(who, bot.state())) {
             return Outcome.REFUSED;
         }
@@ -86,6 +133,7 @@ public final class UnitNavigator {
             return Outcome.WAITING;
         }
         Assignment a = assignmentFor(bot, npc, who);
+        a.precision = precision;
         Location goal = goalForAttempt.apply(a.progress.failures());
         if (!isUsableGoal(npc, goal)) {
             // An invalid or unloadable goal is not evaluated, so it neither counts as a failure nor uses up retry time.
@@ -117,7 +165,7 @@ public final class UnitNavigator {
             here = npc.getEntity().getLocation();
         }
         Entity self = npc.getEntity();
-        if (a.aim == null || a.aimGoal.distance(goal) > REPATH_DISTANCE
+        if (a.aim == null || a.aimGoal.distance(goal) > precision.repath()
                 || (!a.aimIsFinal && here.distance(a.aim) <= PathSegments.WAYPOINT_ARRIVAL)) {
             // A new segment: the goal changed, the previous waypoint was reached, or this is the first pass.
             double[] next = PathSegments.aimFor(new double[]{here.getX(), here.getY(), here.getZ()},
@@ -166,6 +214,8 @@ public final class UnitNavigator {
             a.progress.reset();
             a.progress.issued();
             noTeleport(npc);
+            // Combat uses the Citizens defaults, whatever margins a formation owner set on this NPC before.
+            applyMargins(npc, DEFAULT_PATH_MARGIN, DEFAULT_DISTANCE_MARGIN);
             npc.getNavigator().setTarget(target, false);
         }
         if (a.failedPath.failed()) {
@@ -272,7 +322,7 @@ public final class UnitNavigator {
                 return Outcome.MOVING;
             }
             default -> {
-                if (a.destination == null || a.destination.distance(aim) > REPATH_DISTANCE) {
+                if (a.destination == null || a.destination.distance(aim) > a.precision.repath()) {
                     issue(npc, a, aim, false);
                 } else if (!navigating) {
                     issue(npc, a, aim, false);
@@ -284,6 +334,7 @@ public final class UnitNavigator {
 
     private void issue(NPC npc, Assignment a, Location aim, boolean fresh) {
         noTeleport(npc);
+        applyMargins(npc, a.precision.pathMargin(), a.precision.distanceMargin());
         npc.getNavigator().setTarget(aim);
         a.destination = aim.clone();
         a.entity = null;
@@ -301,6 +352,11 @@ public final class UnitNavigator {
         npc.getNavigator().getDefaultParameters().stuckAction(null);
     }
 
+    /** Sets the Citizens margins for the next path of this NPC. Called before every path the navigator issues. */
+    private static void applyMargins(NPC npc, double pathMargin, double distanceMargin) {
+        npc.getNavigator().getDefaultParameters().pathDistanceMargin(pathMargin).distanceMargin(distanceMargin);
+    }
+
     private Assignment assignmentFor(Bot bot, NPC npc, Owner who) {
         Assignment a = assignments.get(bot.id());
         if (a != null && a.owner == who) {
@@ -310,6 +366,7 @@ public final class UnitNavigator {
             cancel(npc);
         }
         a = new Assignment(who);
+        a.precision = Precision.standard(REPATH_DISTANCE);
         assignments.put(bot.id(), a);
         return a;
     }
