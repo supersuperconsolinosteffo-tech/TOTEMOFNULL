@@ -46,6 +46,14 @@ public final class UnitNavigator {
 
     /** Repath distance for formation slots: a slot that moved this far is re-targeted, at most once per update. */
     static final double FORMATION_REPATH = 1.0;
+    /**
+     * Citizens' pathfinder and stop margins for formation slots. Citizens ends a path at a block centre once that centre
+     * is within the margin of the destination. A margin equal to the arrival radius (0.95) let a unit stop 0.95 from a
+     * slot and still be 1.05 from it after a small jitter, so the arrival test failed at the boundary. The margins are
+     * kept well inside the arrival radius, and the aim is a block centre (see {@link #nodeCentre(double)}).
+     */
+    static final double FORMATION_PATH_MARGIN = 0.5;
+    static final double FORMATION_STOP_MARGIN = 0.25;
 
     /**
      * Arrival, repath and Citizens margins for one owner's navigation. The values belong to the owner that issues the
@@ -56,8 +64,8 @@ public final class UnitNavigator {
      * @param pathMargin     Citizens pathfinder target distance, or NaN to keep the NPC's own value
      * @param distanceMargin Citizens distance at which the navigator stops moving toward the target, or NaN to keep
      *                       the NPC's own value
-     * @param slotArrival    true when the goal is a formation slot: arrival is measured to the real slot and the aim
-     *                       follows it, instead of to a point up to {@code repath} away from it
+     * @param slotArrival    true when the goal is a formation slot: arrival is measured to the real slot, the aim is
+     *                       the block centre nearest the slot, and the aim follows the slot on every pass
      */
     public record Precision(double arrival, double repath, double pathMargin, double distanceMargin,
                             boolean slotArrival) {
@@ -72,11 +80,12 @@ public final class UnitNavigator {
 
         /**
          * Tolerances for a formation slot. The arrival radius must be at most the value given by
-         * {@code FormationLayout.arrivalFor}. The Citizens margins equal the arrival radius, so a path ends where
-         * this class considers the unit arrived. A smaller pathfinder target made paths fail at crowded slots.
+         * {@code FormationLayout.arrivalFor}. The Citizens margins are kept inside it (see
+         * {@link #FORMATION_PATH_MARGIN} and {@link #FORMATION_STOP_MARGIN}).
          */
         public static Precision formation(double arrival) {
-            return new Precision(arrival, FORMATION_REPATH, arrival, arrival, true);
+            return new Precision(arrival, FORMATION_REPATH, Math.min(FORMATION_PATH_MARGIN, arrival),
+                    Math.min(FORMATION_STOP_MARGIN, arrival), true);
         }
 
         /** True when the Citizens margins are the NPC's own values. */
@@ -188,19 +197,20 @@ public final class UnitNavigator {
             a.aim = new Location(goal.getWorld(), next[0], next[1], next[2]);
             a.aimGoal = goal.clone();
         }
-        if (precision.slotArrival() && a.aimIsFinal) {
-            // A formation slot is its own aim. The aim follows the slot on every pass, so arrival is measured to the
-            // real slot and not to a point up to the repath distance away from it. Re-pathing still waits for the
-            // repath distance (see apply), so this does not cause extra path requests.
-            a.aim = goal.clone();
-            a.aimGoal = a.aim;
+        boolean slotFinal = precision.slotArrival() && a.aimIsFinal;
+        if (slotFinal) {
+            // The slot is the goal. Citizens paths end at block centres, so the aim is the centre nearest the slot, and
+            // the aim follows the slot on every pass. Re-pathing still waits for the repath distance (see apply).
+            a.aim = nodeCentreNear(goal);
+            a.aimGoal = goal.clone();
         }
         if (!isLoaded(a.aim)) {
             cancel(npc);
             a.destination = null;
             return Outcome.WAITING;
         }
-        double distance = here.distance(a.aim);
+        // Arrival at a formation slot is measured to the slot itself, never to the centre used as the aim.
+        double distance = slotFinal ? here.distance(goal) : here.distance(a.aim);
         boolean navigating = npc.getNavigator().isNavigating();
         double aimArrival = a.aimIsFinal ? arrival : PathSegments.WAYPOINT_ARRIVAL;
         // Only formation slots resume after a premature path end. Other owners keep the failure rule unchanged.
@@ -276,6 +286,19 @@ public final class UnitNavigator {
                 return Outcome.MOVING;
             }
         }
+    }
+
+    /**
+     * The block centre nearest to one coordinate. Citizens paths end at block centres, so a unit is aimed at one and
+     * never at a point between two centres, where a path can end short of the goal.
+     */
+    static double nodeCentre(double coordinate) {
+        return Math.round(coordinate - 0.5) + 0.5;
+    }
+
+    /** The block centre nearest to a location, at the same height. */
+    static Location nodeCentreNear(Location l) {
+        return new Location(l.getWorld(), nodeCentre(l.getX()), l.getY(), nodeCentre(l.getZ()));
     }
 
     /** A goal can be evaluated: it exists, its world is the unit's world, and its chunk is loaded. */

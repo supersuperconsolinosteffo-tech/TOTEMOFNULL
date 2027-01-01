@@ -47,8 +47,10 @@ class FormationPrecisionTest {
     void formationPrecisionKeepsPathMarginWithinArrival() {
         UnitNavigator.Precision p = UnitNavigator.Precision.formation(FormationLayout.arrivalFor(2.5));
         assertEquals(0.95, p.arrival(), EPS);
-        assertEquals(0.95, p.distanceMargin(), EPS);
-        assertEquals(0.95, p.pathMargin(), EPS);
+        // The Citizens margins sit well inside the arrival radius, so a path cannot end at the arrival boundary.
+        assertEquals(0.25, p.distanceMargin(), EPS);
+        assertEquals(0.5, p.pathMargin(), EPS);
+        assertTrue(p.pathMargin() < p.arrival() && p.distanceMargin() < p.arrival());
         assertFalse(p.keepsNpcMargins());
         assertEquals(1.0, p.repath(), EPS);
     }
@@ -57,7 +59,22 @@ class FormationPrecisionTest {
     void formationPrecisionNeverExceedsItsArrivalForSmallArrivals() {
         UnitNavigator.Precision p = UnitNavigator.Precision.formation(0.5);
         assertEquals(0.5, p.pathMargin(), EPS);
-        assertEquals(0.5, p.distanceMargin(), EPS);
+        assertEquals(0.25, p.distanceMargin(), EPS);
+        assertTrue(p.pathMargin() <= p.arrival() && p.distanceMargin() <= p.arrival());
+    }
+
+    @Test
+    void aimIsTheBlockCentreNearestTheSlot() {
+        assertEquals(100.5, UnitNavigator.nodeCentre(100.45), EPS);
+        assertEquals(97.5, UnitNavigator.nodeCentre(97.95), EPS);
+        assertEquals(98.5, UnitNavigator.nodeCentre(98.16), EPS);
+        assertEquals(-4.5, UnitNavigator.nodeCentre(-4.5), EPS);
+        // Every coordinate is within half a block of its centre, which is well inside the arrival radius.
+        for (double c = -10; c <= 10; c += 0.01) {
+            double centre = UnitNavigator.nodeCentre(c);
+            assertEquals(0.5, Math.abs(centre - Math.floor(centre)), EPS, "centre of " + c);
+            assertTrue(Math.abs(centre - c) <= 0.5 + EPS, "coordinate " + c);
+        }
     }
 
     @Test
