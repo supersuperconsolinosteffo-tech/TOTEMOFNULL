@@ -1,6 +1,7 @@
 package io.github.totemofnull.core;
 
 import io.github.totemofnull.core.MovementPolicy.Owner;
+import net.citizensnpcs.api.ai.PathfinderType;
 import net.citizensnpcs.api.npc.NPC;
 import org.bukkit.Location;
 import org.bukkit.World;
@@ -47,14 +48,17 @@ public final class UnitNavigator {
     /** Repath distance for formation slots: a slot that moved this far is re-targeted, at most once per update. */
     static final double FORMATION_REPATH = 1.0;
     /**
-     * Citizens' pathfinder and stop margins for formation slots. Citizens' path step test (AStarNavigationStrategy,
-     * withinMargin) uses distanceMargin for every step, and a navigation whose NPC stays in one block is cancelled as
-     * STUCK (CitizensNavigator, updateStationaryStatus). A stop margin of 0.25 was tighter than the movement controller
-     * reached, so units stopped short of each step and were cancelled. A margin of 0.95 (the arrival radius) let a unit
-     * stop 0.95 from its slot, and a small jitter then failed the arrival test. 0.5 is between the two, and the aim is a
-     * block centre (see {@link #nodeCentre(double)}). Source: Citizens2 master, not the pinned b4200 build.
+     * Citizens' A* margins for formation slots. A formation unit uses Citizens' own pathfinder (PathfinderType.CITIZENS),
+     * not the Minecraft pathfinder that NPCs use by default. The Minecraft pathfinder ends a path at a node within one
+     * block of the destination block (vanilla {@code moveTo} uses a reach of 1), so a unit stopped one block short of
+     * its slot and reported COMPLETE (live evidence, CI run 53169923242). The A* pathfinder ends a path within
+     * {@link #FORMATION_STOP_MARGIN} of the slot.
+     *
+     * <p>{@link #FORMATION_PATH_MARGIN} is the distance at which the A* search accepts a node as the goal. The nearest
+     * block centre to any point is at most 0.71 away, so 0.75 always reaches a centre next to the slot. Arrival is
+     * measured to the slot, which the stop margin keeps inside the arrival radius.
      */
-    static final double FORMATION_PATH_MARGIN = 0.5;
+    static final double FORMATION_PATH_MARGIN = 0.75;
     static final double FORMATION_STOP_MARGIN = 0.5;
 
     /**
@@ -66,18 +70,20 @@ public final class UnitNavigator {
      * @param pathMargin     Citizens pathfinder target distance, or NaN to keep the NPC's own value
      * @param distanceMargin Citizens distance at which the navigator stops moving toward the target, or NaN to keep
      *                       the NPC's own value
-     * @param slotArrival    true when the goal is a formation slot: arrival is measured to the real slot, the aim is
-     *                       the block centre nearest the slot, and the aim follows the slot on every pass
+     * @param slotArrival    true when the goal is a formation slot: arrival is measured to the real slot, and the aim
+     *                       follows the slot on every pass
+     * @param citizensPathfinder true when the path uses Citizens' A* pathfinder (formation slots only). Other owners
+     *                       keep the NPC's own pathfinder.
      */
     public record Precision(double arrival, double repath, double pathMargin, double distanceMargin,
-                            boolean slotArrival) {
+                            boolean slotArrival, boolean citizensPathfinder) {
 
         /**
          * The tolerances every owner used before formation precision. The Citizens margins of the NPC are left as they
          * are (NaN), so these paths behave as they did before this class set any margins.
          */
         public static Precision standard(double arrival) {
-            return new Precision(arrival, REPATH_DISTANCE, Double.NaN, Double.NaN, false);
+            return new Precision(arrival, REPATH_DISTANCE, Double.NaN, Double.NaN, false, false);
         }
 
         /**
@@ -87,7 +93,7 @@ public final class UnitNavigator {
          */
         public static Precision formation(double arrival) {
             return new Precision(arrival, FORMATION_REPATH, Math.min(FORMATION_PATH_MARGIN, arrival),
-                    Math.min(FORMATION_STOP_MARGIN, arrival), true);
+                    Math.min(FORMATION_STOP_MARGIN, arrival), true, true);
         }
 
         /** True when the Citizens margins are the NPC's own values. */
@@ -104,6 +110,8 @@ public final class UnitNavigator {
      * unit is released, because a later owner must still restore the original values.
      */
     private final Map<Integer, double[]> originalMargins = new HashMap<>();
+    /** The pathfinder type each NPC had before this class first changed it. Restored on every standard path. */
+    private final Map<Integer, PathfinderType> originalPathfinders = new HashMap<>();
 
     private static final class Assignment {
         final Owner owner;
@@ -201,9 +209,9 @@ public final class UnitNavigator {
         }
         boolean slotFinal = precision.slotArrival() && a.aimIsFinal;
         if (slotFinal) {
-            // The slot is the goal. Citizens paths end at block centres, so the aim is the centre nearest the slot, and
-            // the aim follows the slot on every pass. Re-pathing still waits for the repath distance (see apply).
-            a.aim = nodeCentreNear(goal);
+            // The slot is the goal. The A* pathfinder ends a path within the stop margin of the slot itself, so the aim
+            // is the slot. The aim follows the slot on every pass. Re-pathing still waits for the repath distance.
+            a.aim = goal.clone();
             a.aimGoal = goal.clone();
         }
         if (!isLoaded(a.aim)) {
@@ -290,29 +298,22 @@ public final class UnitNavigator {
         }
     }
 
-    /**
-     * The block centre nearest to one coordinate. Citizens paths end at block centres, so a unit is aimed at one and
-     * never at a point between two centres, where a path can end short of the goal.
-     */
-    static double nodeCentre(double coordinate) {
-        return Math.round(coordinate - 0.5) + 0.5;
-    }
-
-    /** The block centre nearest to a location, at the same height. */
-    static Location nodeCentreNear(Location l) {
-        return new Location(l.getWorld(), nodeCentre(l.getX()), l.getY(), nodeCentre(l.getZ()));
-    }
-
     /** A goal can be evaluated: it exists, its world is the unit's world, and its chunk is loaded. */
     private static boolean isUsableGoal(NPC npc, Location goal) {
         return goal != null && goal.getWorld() != null && npc.getEntity().getWorld() == goal.getWorld()
                 && isLoaded(goal);
     }
 
-    /** Cancels the unit's path and forgets its assignment, whatever the owner. Safe for a missing NPC. */
+    /**
+     * Cancels the unit's path and forgets its assignment, whatever the owner. Restores the NPC's own Citizens margins
+     * and pathfinder, so the next owner starts from the NPC's defaults. Safe for a missing NPC.
+     */
     public void release(UUID botId, NPC npc) {
         if (assignments.remove(botId) != null) {
             cancel(npc);
+            if (isSpawned(npc)) {
+                applyMargins(npc, Precision.standard(REPATH_DISTANCE));
+            }
         }
     }
 
@@ -408,16 +409,21 @@ public final class UnitNavigator {
         npc.getNavigator().getDefaultParameters().stuckAction(null);
     }
 
-    /** Sets the Citizens margins for the next path of this NPC. Called before every path the navigator issues. */
+    /**
+     * Sets the Citizens margins and pathfinder for the next path of this NPC. Called before every path the navigator
+     * issues. Formation slots use Citizens' A* pathfinder; every other owner gets the NPC's original values.
+     */
     private void applyMargins(NPC npc, Precision precision) {
         var params = npc.getNavigator().getDefaultParameters();
         double[] original = originalMargins.computeIfAbsent(npc.getId(),
                 id -> new double[]{params.distanceMargin(), params.pathDistanceMargin()});
+        PathfinderType originalType = originalPathfinders.computeIfAbsent(npc.getId(), id -> params.pathfinderType());
         if (precision.keepsNpcMargins()) {
             params.distanceMargin(original[0]).pathDistanceMargin(original[1]);
         } else {
             params.pathDistanceMargin(precision.pathMargin()).distanceMargin(precision.distanceMargin());
         }
+        params.pathfinderType(precision.citizensPathfinder() ? PathfinderType.CITIZENS : originalType);
     }
 
     private Assignment assignmentFor(Bot bot, NPC npc, Owner who) {

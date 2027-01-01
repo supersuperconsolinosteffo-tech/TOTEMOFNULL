@@ -49,7 +49,7 @@ class FormationPrecisionTest {
         assertEquals(0.95, p.arrival(), EPS);
         // The Citizens margins sit inside the arrival radius, so a path cannot end at the arrival boundary.
         assertEquals(0.5, p.distanceMargin(), EPS);
-        assertEquals(0.5, p.pathMargin(), EPS);
+        assertEquals(0.75, p.pathMargin(), EPS);
         assertTrue(p.pathMargin() < p.arrival() && p.distanceMargin() < p.arrival());
         assertFalse(p.keepsNpcMargins());
         assertEquals(1.0, p.repath(), EPS);
@@ -64,17 +64,28 @@ class FormationPrecisionTest {
     }
 
     @Test
-    void aimIsTheBlockCentreNearestTheSlot() {
-        assertEquals(100.5, UnitNavigator.nodeCentre(100.45), EPS);
-        assertEquals(97.5, UnitNavigator.nodeCentre(97.95), EPS);
-        assertEquals(98.5, UnitNavigator.nodeCentre(98.16), EPS);
-        assertEquals(-4.5, UnitNavigator.nodeCentre(-4.5), EPS);
-        // Every coordinate is within half a block of its centre, which is well inside the arrival radius.
-        for (double c = -10; c <= 10; c += 0.01) {
-            double centre = UnitNavigator.nodeCentre(c);
-            assertEquals(0.5, Math.abs(centre - Math.floor(centre)), EPS, "centre of " + c);
-            assertTrue(Math.abs(centre - c) <= 0.5 + EPS, "coordinate " + c);
+    void pathMarginReachesANodeNextToEverySlot() {
+        // Nodes of the A* search are block centres. The nearest centre to any point is at most sqrt(0.5) = 0.707 away,
+        // so the path margin must be at least that for the search to accept a node next to the slot.
+        double margin = UnitNavigator.FORMATION_PATH_MARGIN;
+        assertTrue(margin >= Math.sqrt(0.5) - EPS);
+        for (double x = 0; x < 1.0; x += 0.01) {
+            for (double z = 0; z < 1.0; z += 0.01) {
+                double nearest = Double.MAX_VALUE;
+                for (int bx = -1; bx <= 1; bx++) {
+                    for (int bz = -1; bz <= 1; bz++) {
+                        nearest = Math.min(nearest, Math.hypot(x - (bx + 0.5), z - (bz + 0.5)));
+                    }
+                }
+                assertTrue(nearest <= margin + EPS, "point " + x + "," + z + " nearest=" + nearest);
+            }
         }
+    }
+
+    @Test
+    void onlyFormationPrecisionSelectsCitizensAStar() {
+        assertTrue(UnitNavigator.Precision.formation(FormationLayout.arrivalFor(2.5)).citizensPathfinder());
+        assertFalse(UnitNavigator.Precision.standard(2.5).citizensPathfinder());
     }
 
     @Test

@@ -4734,6 +4734,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 sb.append(" navigating=").append(npc.getNavigator().isNavigating())
                         .append(" margins=").append(fmt(params.distanceMargin())).append('/')
                         .append(fmt(params.pathDistanceMargin()));
+                sb.append(" pf=").append(params.pathfinderType());
                 sb.append(" ev={").append(navEvents.summary(npc.getId())).append('}');
             }
             sb.append(' ').append(host.armies().navigationDescription(b)).append(']');
