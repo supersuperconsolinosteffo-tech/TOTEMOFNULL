@@ -47,13 +47,15 @@ public final class UnitNavigator {
     /** Repath distance for formation slots: a slot that moved this far is re-targeted, at most once per update. */
     static final double FORMATION_REPATH = 1.0;
     /**
-     * Citizens' pathfinder and stop margins for formation slots. Citizens ends a path at a block centre once that centre
-     * is within the margin of the destination. A margin equal to the arrival radius (0.95) let a unit stop 0.95 from a
-     * slot and still be 1.05 from it after a small jitter, so the arrival test failed at the boundary. The margins are
-     * kept well inside the arrival radius, and the aim is a block centre (see {@link #nodeCentre(double)}).
+     * Citizens' pathfinder and stop margins for formation slots. Citizens' path step test (AStarNavigationStrategy,
+     * withinMargin) uses distanceMargin for every step, and a navigation whose NPC stays in one block is cancelled as
+     * STUCK (CitizensNavigator, updateStationaryStatus). A stop margin of 0.25 was tighter than the movement controller
+     * reached, so units stopped short of each step and were cancelled. A margin of 0.95 (the arrival radius) let a unit
+     * stop 0.95 from its slot, and a small jitter then failed the arrival test. 0.5 is between the two, and the aim is a
+     * block centre (see {@link #nodeCentre(double)}). Source: Citizens2 master, not the pinned b4200 build.
      */
     static final double FORMATION_PATH_MARGIN = 0.5;
-    static final double FORMATION_STOP_MARGIN = 0.25;
+    static final double FORMATION_STOP_MARGIN = 0.5;
 
     /**
      * Arrival, repath and Citizens margins for one owner's navigation. The values belong to the owner that issues the
