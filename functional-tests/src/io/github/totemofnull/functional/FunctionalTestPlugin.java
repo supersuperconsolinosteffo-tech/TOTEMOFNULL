@@ -4603,7 +4603,8 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 if (at != null) {
                     double d = Math.hypot(at.getX() - slot[0], at.getZ() - slot[1]);
                     sb.append(" dSlot=").append(fmt(d));
-                    if (d > slotTolerance()) {
+                    if (d > SEPARATION_SAMPLING + FormationLayout.arrivalFor(
+                            host.armies().settings().formationSpacing)) {
                         sb.append(' ').append(obstacleProbe(at, slot));
                     }
                 }
@@ -4628,15 +4629,18 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     private String obstacleProbe(Location at, double[] slot) {
         org.bukkit.World w = at.getWorld();
         int y = at.getBlockY();
-        int zs = (int) Math.floor(slot[1]);
         int x0 = (int) Math.floor(Math.min(at.getX(), slot[0]));
         int x1 = (int) Math.floor(Math.max(at.getX(), slot[0]));
+        int[] zs = {(int) Math.floor(at.getZ()), (int) Math.floor(slot[1])};
         StringBuilder sb = new StringBuilder("probe{");
-        for (int x = x0; x <= x1 + 1 && x <= x0 + 8; x++) {
-            for (int dy = 0; dy <= 1; dy++) {
-                org.bukkit.block.Block b = w.getBlockAt(x, y + dy, zs);
-                sb.append(x).append(',').append(y + dy).append('=').append(b.getType().name())
-                        .append(b.isPassable() ? "(p) " : "(s) ");
+        for (int z : zs) {
+            sb.append("z").append(z).append(':');
+            for (int x = x0; x <= x1 + 1 && x <= x0 + 6; x++) {
+                for (int dy = -1; dy <= 1; dy++) {
+                    org.bukkit.block.Block b = w.getBlockAt(x, y + dy, z);
+                    sb.append(x).append(',').append(y + dy).append('=').append(b.getType().name())
+                            .append(b.isPassable() ? "(p) " : "(s) ");
+                }
             }
         }
         sb.append("entities=");
