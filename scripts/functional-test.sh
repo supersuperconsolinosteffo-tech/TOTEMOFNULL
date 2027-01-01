@@ -193,7 +193,7 @@ run_phase() {
   if [ "$n" -ge 17 ] && [ "$n" -le 20 ]; then
     # Formation precision: a fresh directory per formation.stop-margin. Everything else is identical.
     local margin
-    case "$n" in 17) margin=0.20 ;; 18) margin=0.10 ;; 19) margin=0.05 ;; 20) margin=0.25 ;; esac
+    case "$n" in 17) margin=0.10 ;; 18) margin=0.20 ;; 19) margin=0.25 ;; 20) margin=0.05 ;; esac
     prepare_server "$dir"
     set_formation_stop_margin "$dir" "$margin" || { fail "phase $n: could not set formation.stop-margin"; return; }
     timeout="$LIVE_TIMEOUT"

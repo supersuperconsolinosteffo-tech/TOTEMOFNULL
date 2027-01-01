@@ -68,6 +68,24 @@ public final class UnitNavigator {
     static final double FORMATION_STOP_MARGIN = 0.25;
     /** Within this distance of its slot a formation unit takes an explicit path to the slot (see above). */
     static final double FINAL_APPROACH = 3.0;
+    /** Corrected final-approach paths per slot goal before the unit is accepted at the arrival radius. */
+    static final int MAX_CORRECTIONS = 4;
+
+    /**
+     * The aim for a corrected final approach: the slot moved one margin further along the line from the unit through
+     * the slot. Citizens completes a single-node path when the unit is within the margin of that node, so the first
+     * point of completion on the straight line from the unit is the slot itself. Returns {x, z}.
+     */
+    static double[] settleAim(double hereX, double hereZ, double goalX, double goalZ, double margin) {
+        double dx = goalX - hereX;
+        double dz = goalZ - hereZ;
+        double length = Math.hypot(dx, dz);
+        if (length < 1e-9) {
+            return new double[]{goalX, goalZ};
+        }
+        return new double[]{goalX + margin * dx / length, goalZ + margin * dz / length};
+    }
+
     /**
      * The default settle radius of a formation unit: the stop margin, as configured by {@code formation.stop-margin}.
      * Inside the arrival radius but outside this one, the unit keeps walking in (bounded by the usual resume and retry rules), so neighbours do not stop with
@@ -146,6 +164,8 @@ public final class UnitNavigator {
         boolean aimIsFinal;
         /** True when the current path is the explicit final approach to a formation slot (see {@link #FINAL_APPROACH}). */
         boolean finalLeg;
+        /** Corrected final-approach paths issued toward the current slot (see {@link #settleAim}). */
+        int corrections;
         Location destination;
         /** The tolerances of the owner that issued the current path. */
         Precision precision;
@@ -230,6 +250,7 @@ public final class UnitNavigator {
             a.aimIsFinal = !PathSegments.needsWaypoint(here.distance(goal));
             a.aim = new Location(goal.getWorld(), next[0], next[1], next[2]);
             a.aimGoal = goal.clone();
+            a.corrections = 0;
         }
         boolean slotFinal = precision.slotArrival() && a.aimIsFinal;
         if (slotFinal) {
@@ -250,6 +271,15 @@ public final class UnitNavigator {
         boolean settling = slotFinal && precision.citizensPathfinder();
         if (settling) {
             aimArrival = Math.min(aimArrival, precision.distanceMargin());
+        }
+        if (settling && !navigating && distance > precision.distanceMargin() && distance <= arrival
+                && a.corrections < MAX_CORRECTIONS) {
+            // Citizens completed the path outside the settle radius. Aim one margin beyond the slot, on the far side from
+            // the unit: completion fires at the first point within the margin of that node, which is the slot itself.
+            a.corrections++;
+            double[] aim = settleAim(here.getX(), here.getZ(), goal.getX(), goal.getZ(), precision.distanceMargin());
+            issue(npc, a, new Location(goal.getWorld(), aim[0], goal.getY(), aim[1]), false);
+            return Outcome.MOVING;
         }
         // Only formation slots resume after a premature path end. Other owners keep the failure rule unchanged.
         PathProgress.Verdict verdict = a.progress.observe(distance, aimArrival, navigating, moved(a, self), elapsedTicks,

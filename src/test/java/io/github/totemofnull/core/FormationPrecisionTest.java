@@ -171,4 +171,27 @@ class FormationPrecisionTest {
         assertEquals(0.05, tight.distanceMargin(), EPS);
         assertEquals(0.3, UnitNavigator.Precision.formation(0.3, 0.5).distanceMargin(), EPS);
     }
+
+    @Test
+    void settleAimMakesTheFirstCompletionPointTheSlot() {
+        // Citizens completes a single-node path at the first point within the margin of that node. Walking the straight
+        // line from the unit, that first point must be the slot.
+        double px = 1.0, pz = 2.0, gx = 1.3, gz = 2.4, m = 0.1;
+        double[] n = UnitNavigator.settleAim(px, pz, gx, gz, m);
+        assertEquals(m, Math.hypot(n[0] - gx, n[1] - gz), EPS);
+        double length = Math.hypot(n[0] - px, n[1] - pz);
+        double firstX = Double.NaN;
+        double firstZ = Double.NaN;
+        for (double step = 0; step <= length; step += 1e-5) {
+            double qx = px + step * (n[0] - px) / length;
+            double qz = pz + step * (n[1] - pz) / length;
+            if (Math.hypot(qx - n[0], qz - n[1]) <= m) {
+                firstX = qx;
+                firstZ = qz;
+                break;
+            }
+        }
+        assertEquals(gx, firstX, 1e-3);
+        assertEquals(gz, firstZ, 1e-3);
+    }
 }
