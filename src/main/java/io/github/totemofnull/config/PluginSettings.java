@@ -143,7 +143,7 @@ public final class PluginSettings {
         }
         this.formationType = formation;
         this.formationSpacing = clampDouble(c, "formation.spacing", 2.5, 1.0, 4.0, errors);
-        this.formationStopMargin = clampDouble(c, "formation.stop-margin", 0.25, 0.05, 0.5, errors);
+        this.formationStopMargin = clampDouble(c, "formation.stop-margin", 0.10, 0.05, 0.5, errors);
         this.formationRowWidth = clampInt(c, "formation.row-width", 5, 1, 10, errors);
         this.formationUpdateTicks = clampInt(c, "formation.update-interval-ticks", 10, 5, 40, errors);
 

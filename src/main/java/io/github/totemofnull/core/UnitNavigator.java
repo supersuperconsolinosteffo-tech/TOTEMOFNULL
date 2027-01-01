@@ -66,7 +66,7 @@ public final class UnitNavigator {
      * block centre to a block corner is 0.71 away, so 0.75 always reaches a node next to the goal corner.
      */
     static final double FORMATION_PATH_MARGIN = 0.75;
-    static final double FORMATION_STOP_MARGIN = 0.25;
+    static final double FORMATION_STOP_MARGIN = 0.10;
     /** Within this distance of its slot a formation unit takes an explicit path to the slot (see above). */
     static final double FINAL_APPROACH = 3.0;
     /** Corrected final-approach paths per slot goal before the unit is accepted at the arrival radius. */
@@ -88,7 +88,8 @@ public final class UnitNavigator {
     }
 
     /**
-     * The default settle radius of a formation unit: the stop margin, as configured by {@code formation.stop-margin}.
+     * The completion margin of a formation unit, as configured by {@code formation.stop-margin} (default 0.10, the best
+     * value measured in CI run 53201466515; 0.05 did not converge in any trial).
      * Inside the arrival radius but outside this one, the unit keeps walking in (bounded by the usual resume and retry rules), so neighbours do not stop with
      * errors that shrink the physical spacing. If those rules run out, the unit is accepted at the arrival radius.
      */

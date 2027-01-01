@@ -41,7 +41,9 @@ PHASE_TIMEOUT="${PHASE_TIMEOUT:-300}"
 LIVE_TIMEOUT="${LIVE_TIMEOUT:-480}"
 RESULTS="$ROOT/functional-results.txt"
 SUMMARY="$ROOT/functional-summary.txt"
-PHASES="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20"
+# Phases 17-20 are the formation precision margin sweep. They are off by default (their thresholds are experiments, not
+# acceptance). Run them with PHASES="17 18 19 20" to repeat the sweep.
+PHASES="${PHASES:-1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16}"
 CONFIG_MAIN="$SERVER_MAIN/plugins/TotemOfNull/config.yml"
 FAILED=0
 
