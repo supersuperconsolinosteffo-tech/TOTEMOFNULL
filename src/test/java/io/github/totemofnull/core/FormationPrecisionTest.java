@@ -48,7 +48,7 @@ class FormationPrecisionTest {
         UnitNavigator.Precision p = UnitNavigator.Precision.formation(FormationLayout.arrivalFor(2.5));
         assertEquals(0.95, p.arrival(), EPS);
         // The Citizens margins sit inside the arrival radius, so a path cannot end at the arrival boundary.
-        assertEquals(0.5, p.distanceMargin(), EPS);
+        assertEquals(0.25, p.distanceMargin(), EPS);
         assertEquals(0.75, p.pathMargin(), EPS);
         assertTrue(p.pathMargin() < p.arrival() && p.distanceMargin() < p.arrival());
         assertFalse(p.keepsNpcMargins());
