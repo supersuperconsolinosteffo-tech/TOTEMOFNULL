@@ -4824,8 +4824,9 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     }
 
     // Formation precision (phases 17-20): one fresh server per formation.stop-margin, identical geometry and moves.
-    private static final double[] PRECISION_YAWS = {-90, 0, 90};
-    private static final String[] PRECISION_HEADINGS = {"east", "south", "west"};
+    /** Five independent leader moves per precision run: the acceptance set is three or more at or above 2.45. */
+    private static final double[] PRECISION_YAWS = {-90, 0, 90, 180, -90};
+    private static final String[] PRECISION_HEADINGS = {"east", "south", "west", "north", "east"};
     /** Longest wait for a trial to converge: stable and inside the slot tolerance (about 45 s). */
     private static final int PRECISION_CONVERGE_TICKS = 900;
     /** Most a unit may travel over the one-second stability window before it counts as at rest. */
@@ -5057,7 +5058,8 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                     minPair >= spacing - SEPARATION_SAMPLING && stackedPairs(at) == 0,
                     "measuredAtRest=5s minPairDistance=" + fmt(minPair) + " configured=" + fmt(spacing)
                             + " stackedPairs=" + stackedPairs(at) + " threshold=" + fmt(spacing - SEPARATION_SAMPLING)
-                            + " maxSlotError=" + fmt(maxSlotError(followSlots(liveArmy()))));
+                            + " maxSlotError=" + fmt(maxSlotError(followSlots(liveArmy())))
+                            + (minPair >= spacing - SEPARATION_SAMPLING ? "" : unitDiagnostics(followSlots(liveArmy()))));
         }));
         // Settle for 5 s after the rotation check (units keep walking to their slots until they are at rest), then
         // measure 3 s with the leader still.

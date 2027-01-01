@@ -69,8 +69,21 @@ public final class UnitNavigator {
     static final double FORMATION_STOP_MARGIN = 0.10;
     /** Within this distance of its slot a formation unit takes an explicit path to the slot (see above). */
     static final double FINAL_APPROACH = 3.0;
-    /** Corrected final-approach paths per slot goal before the unit is accepted at the arrival radius. */
-    static final int MAX_CORRECTIONS = 4;
+    /**
+     * Corrected final-approach paths per slot goal before the unit is accepted at the completion margin. Measured in
+     * CI run 53212892859 (commit b63bcf8): units that settled without a correction ended within 0.03 of their slot
+     * (mean 0.02), and units that used all 4 corrections ended 0.04-0.10 away (mean 0.075). A unit that curves off
+     * the correction line only ends near its slot if it is re-aimed while it is still close, so the budget covers the
+     * close-range re-aims (see {@link #REAIM_RADIUS}).
+     */
+    static final int MAX_CORRECTIONS = 12;
+    /**
+     * Within this distance of its slot a formation unit that has not settled is re-aimed on every pass, even while
+     * Citizens is still walking its previous single-node path. Each re-aim puts the node one margin beyond the slot on
+     * the line from the unit's current position, so the unit closes in on the slot instead of completing off to one
+     * side of it. This is a closed loop on the slot, driven only by the path; the unit is never moved directly.
+     */
+    static final double REAIM_RADIUS = 0.5;
 
     /**
      * The aim for a corrected final approach: the slot moved one margin further along the line from the unit through
@@ -291,10 +304,12 @@ public final class UnitNavigator {
             double accept = a.corrections >= MAX_CORRECTIONS ? precision.distanceMargin() : FORMATION_SETTLE;
             aimArrival = Math.min(aimArrival, accept);
         }
-        if (settling && !navigating && distance > FORMATION_SETTLE && distance <= arrival
-                && a.corrections < MAX_CORRECTIONS) {
-            // Citizens completed the path outside the settle radius. Aim one margin beyond the slot, on the far side from
-            // the unit: completion fires at the first point within the margin of that node, which is the slot itself.
+        boolean reaim = settling && navigating && distance <= REAIM_RADIUS;
+        if (settling && distance > FORMATION_SETTLE && distance <= arrival
+                && a.corrections < MAX_CORRECTIONS && (!navigating || reaim)) {
+            // Either Citizens completed the path outside the settle radius, or the unit is close and still walking an old
+            // aim. Aim one margin beyond the slot, on the far side from the unit: completion fires at the first point within
+            // the margin of that node, which is the slot when the unit is on that line.
             a.corrections++;
             double[] aim = settleAim(here.getX(), here.getZ(), goal.getX(), goal.getZ(), precision.distanceMargin());
             issue(npc, a, new Location(goal.getWorld(), aim[0], goal.getY(), aim[1]), false);

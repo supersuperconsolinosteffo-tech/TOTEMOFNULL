@@ -41,9 +41,10 @@ PHASE_TIMEOUT="${PHASE_TIMEOUT:-300}"
 LIVE_TIMEOUT="${LIVE_TIMEOUT:-480}"
 RESULTS="$ROOT/functional-results.txt"
 SUMMARY="$ROOT/functional-summary.txt"
-# Phases 17-20 are the formation precision margin sweep. They are off by default (their thresholds are experiments, not
-# acceptance). Run them with PHASES="17 18 19 20" to repeat the sweep.
-PHASES="${PHASES:-1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16}"
+# Phase 17 is the formation acceptance run: five leader moves at the shipped defaults (stop-margin 0.10, final-speed 1.00),
+# with the 2.45 minimum-spacing threshold. Phases 18-20 are the margin and speed sweep (experiments, off by default).
+# Run them with PHASES="18 19 20" to repeat the sweep.
+PHASES="${PHASES:-1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17}"
 CONFIG_MAIN="$SERVER_MAIN/plugins/TotemOfNull/config.yml"
 FAILED=0
 
@@ -197,7 +198,7 @@ run_phase() {
     # Formation precision: a fresh directory per formation.stop-margin. Everything else is identical.
     local margin speed
     case "$n" in
-      17) margin=0.10; speed=0.30 ;;
+      17) margin=0.10; speed=1.00 ;;
       18) margin=0.05; speed=0.30 ;;
       19) margin=0.10; speed=0.15 ;;
       20) margin=0.05; speed=0.15 ;;
