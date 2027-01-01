@@ -295,6 +295,11 @@ public final class ArmyManager {
         }
     }
 
+    /** Read-only navigation state of a unit, for diagnostics. */
+    public String navigationDescription(Bot bot) {
+        return navigator.describe(bot.id());
+    }
+
     /** The army's guard point when it is in a loaded world, otherwise null. */
     public Location usableGuardPoint(Army army) {
         Location guard = army.guardPoint();

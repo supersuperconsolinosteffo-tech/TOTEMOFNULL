@@ -138,4 +138,10 @@ class FormationPrecisionTest {
     private static double dist(double[] a, double[] b) {
         return Math.hypot(a[0] - b[0], a[1] - b[1]);
     }
+
+    @Test
+    void formationArrivalIsMeasuredToTheSlotOtherOwnersAreNot() {
+        assertTrue(UnitNavigator.Precision.formation(0.95).slotArrival());
+        assertFalse(UnitNavigator.Precision.standard(2.5).slotArrival());
+    }
 }

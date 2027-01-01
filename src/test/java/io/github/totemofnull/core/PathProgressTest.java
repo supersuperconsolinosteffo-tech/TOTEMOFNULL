@@ -83,4 +83,70 @@ class PathProgressTest {
         assertEquals(0, p.failures());
         assertEquals(PathProgress.Verdict.RETRY, idleUntilVerdict(p, 20.0, true));
     }
+
+    @Test
+    void prematureEndAfterProgressResumesWithoutCountingAFailure() {
+        PathProgress p = new PathProgress();
+        p.issued();
+        assertEquals(PathProgress.Verdict.MOVING, p.observe(5.0, 0.95, true, 0.0, 10, true));
+        // Citizens ended the path at 3.0 from the goal: closer than 5.0, so the unit resumes toward the goal.
+        assertEquals(PathProgress.Verdict.RESUME, p.observe(3.0, 0.95, false, 0.0, 30, true));
+        assertEquals(0, p.failures());
+        assertEquals(1, p.resumes());
+    }
+
+    @Test
+    void prematureEndWithoutProgressStillCountsAFailure() {
+        PathProgress p = new PathProgress();
+        p.issued();
+        assertEquals(PathProgress.Verdict.MOVING, p.observe(1.07, 0.95, true, 0.0, 10, true));
+        // The same distance, and the navigator has stopped: no progress, so this is a real failure.
+        assertEquals(PathProgress.Verdict.RETRY, p.observe(1.07, 0.95, false, 0.0, 30, true));
+        assertEquals(1, p.failures());
+        assertEquals(0, p.resumes());
+    }
+
+    @Test
+    void combatKeepsTheNonResumableRule() {
+        PathProgress p = new PathProgress();
+        p.issued();
+        assertEquals(PathProgress.Verdict.MOVING, p.observe(5.0, 0.95, true, 0.0, 10));
+        // Without the resumable flag the same premature end is a failure, as it was before this change.
+        assertEquals(PathProgress.Verdict.RETRY, p.observe(3.0, 0.95, false, 0.0, 30));
+        assertEquals(0, p.resumes());
+    }
+
+    @Test
+    void resumesAreBoundedByTheDistanceTheUnitCovers() {
+        PathProgress p = new PathProgress();
+        p.issued();
+        double d = 10.0;
+        assertEquals(PathProgress.Verdict.MOVING, p.observe(d, 0.95, true, 0.0, 10, true));
+        PathProgress.Verdict last = PathProgress.Verdict.MOVING;
+        int guard = 0;
+        while (last != PathProgress.Verdict.ARRIVED && guard++ < 200) {
+            // Each premature end leaves the unit 0.3 blocks closer: progress, so each is a resume.
+            d -= 0.3;
+            last = p.observe(d, 0.95, false, 0.0, 30, true);
+            assertNotEquals(PathProgress.Verdict.FAILED, last, "a progressing unit must not fail");
+            assertNotEquals(PathProgress.Verdict.RETRY, last, "a progressing unit must not count a failure");
+        }
+        assertEquals(PathProgress.Verdict.ARRIVED, last);
+        assertEquals(0, p.failures());
+        // Bounded: about (10 - 0.95) / 0.3 resumes, far below the guard.
+        assertTrue(p.resumes() <= 35, "resumes=" + p.resumes());
+    }
+
+    @Test
+    void repeatedPrematureEndsWithoutProgressEventuallyFail() {
+        PathProgress p = new PathProgress();
+        p.issued();
+        assertEquals(PathProgress.Verdict.MOVING, p.observe(1.07, 0.95, true, 0.0, 10, true));
+        PathProgress.Verdict last = PathProgress.Verdict.MOVING;
+        for (int i = 0; i < 10 && last != PathProgress.Verdict.FAILED; i++) {
+            last = p.observe(1.07, 0.95, false, 0.0, 30, true);
+        }
+        assertEquals(PathProgress.Verdict.FAILED, last);
+        assertEquals(0, p.resumes());
+    }
 }

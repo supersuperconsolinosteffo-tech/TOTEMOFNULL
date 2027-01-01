@@ -56,15 +56,18 @@ public final class UnitNavigator {
      * @param pathMargin     Citizens pathfinder target distance, or NaN to keep the NPC's own value
      * @param distanceMargin Citizens distance at which the navigator stops moving toward the target, or NaN to keep
      *                       the NPC's own value
+     * @param slotArrival    true when the goal is a formation slot: arrival is measured to the real slot and the aim
+     *                       follows it, instead of to a point up to {@code repath} away from it
      */
-    public record Precision(double arrival, double repath, double pathMargin, double distanceMargin) {
+    public record Precision(double arrival, double repath, double pathMargin, double distanceMargin,
+                            boolean slotArrival) {
 
         /**
          * The tolerances every owner used before formation precision. The Citizens margins of the NPC are left as they
          * are (NaN), so these paths behave as they did before this class set any margins.
          */
         public static Precision standard(double arrival) {
-            return new Precision(arrival, REPATH_DISTANCE, Double.NaN, Double.NaN);
+            return new Precision(arrival, REPATH_DISTANCE, Double.NaN, Double.NaN, false);
         }
 
         /**
@@ -73,7 +76,7 @@ public final class UnitNavigator {
          * this class considers the unit arrived. A smaller pathfinder target made paths fail at crowded slots.
          */
         public static Precision formation(double arrival) {
-            return new Precision(arrival, FORMATION_REPATH, arrival, arrival);
+            return new Precision(arrival, FORMATION_REPATH, arrival, arrival, true);
         }
 
         /** True when the Citizens margins are the NPC's own values. */
@@ -180,6 +183,13 @@ public final class UnitNavigator {
             a.aim = new Location(goal.getWorld(), next[0], next[1], next[2]);
             a.aimGoal = goal.clone();
         }
+        if (precision.slotArrival() && a.aimIsFinal) {
+            // A formation slot is its own aim. The aim follows the slot on every pass, so arrival is measured to the
+            // real slot and not to a point up to the repath distance away from it. Re-pathing still waits for the
+            // repath distance (see apply), so this does not cause extra path requests.
+            a.aim = goal.clone();
+            a.aimGoal = a.aim;
+        }
         if (!isLoaded(a.aim)) {
             cancel(npc);
             a.destination = null;
@@ -188,7 +198,9 @@ public final class UnitNavigator {
         double distance = here.distance(a.aim);
         boolean navigating = npc.getNavigator().isNavigating();
         double aimArrival = a.aimIsFinal ? arrival : PathSegments.WAYPOINT_ARRIVAL;
-        PathProgress.Verdict verdict = a.progress.observe(distance, aimArrival, navigating, moved(a, self), elapsedTicks);
+        // Only formation slots resume after a premature path end. Other owners keep the failure rule unchanged.
+        PathProgress.Verdict verdict = a.progress.observe(distance, aimArrival, navigating, moved(a, self), elapsedTicks,
+                precision.slotArrival());
         if (verdict == PathProgress.Verdict.ARRIVED && !a.aimIsFinal) {
             // A waypoint is reached, not the goal: the next pass aims at the next segment.
             cancel(npc);
@@ -304,7 +316,7 @@ public final class UnitNavigator {
         String aim = a.aim == null ? "-" : fmt(a.aim.getX()) + "," + fmt(a.aim.getY()) + "," + fmt(a.aim.getZ());
         return "nav[owner=" + a.owner + " aim=" + aim + " final=" + a.aimIsFinal + " failed=" + a.failedPath.failed()
                 + " failures=" + a.progress.failures() + " failedTicks=" + a.failedPath.failedTicks()
-                + " rearms=" + a.failedPath.rearms() + "]";
+                + " rearms=" + a.failedPath.rearms() + " resumes=" + a.progress.resumes() + "]";
     }
 
     private Outcome apply(Bot bot, NPC npc, Assignment a, Location goal, PathProgress.Verdict verdict,
@@ -325,6 +337,12 @@ public final class UnitNavigator {
             }
             case RETRY -> {
                 issue(npc, a, aim, true);
+                return Outcome.MOVING;
+            }
+            case RESUME -> {
+                // Citizens ended the path short of the goal while the unit was still closing in: path again to the same
+                // aim, and keep the progress record so the resume count stays bounded.
+                issue(npc, a, aim, false);
                 return Outcome.MOVING;
             }
             default -> {

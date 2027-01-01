@@ -8,7 +8,13 @@ package io.github.totemofnull.core;
  */
 public final class PathProgress {
 
-    public enum Verdict { MOVING, ARRIVED, RETRY, FAILED }
+    /**
+     * MOVING: keep going. ARRIVED: the goal is reached. RETRY: a failure was counted, issue a new path.
+     * RESUME: Citizens ended the path short of the goal but the unit has closed distance since the last observation,
+     * so issue a new path toward the same goal. A resume is not a failure, and each one needs new progress, so the
+     * number of resumes for one goal is bounded by the starting distance divided by {@link #MOVE_EPSILON}.
+     */
+    public enum Verdict { MOVING, ARRIVED, RETRY, RESUME, FAILED }
 
     /** Ticks without progress before a path counts as stalled (3 seconds). */
     public static final int STALL_TICKS = 60;
@@ -23,6 +29,7 @@ public final class PathProgress {
     private int idleTicks;
     private int sinceIssue;
     private int failures;
+    private int resumes;
 
     /** Called when a new path is issued to a new goal. */
     public void issued() {
@@ -34,7 +41,13 @@ public final class PathProgress {
     /** Clears the failure history, for example after arrival or when a failed goal has moved. */
     public void reset() {
         failures = 0;
+        resumes = 0;
         issued();
+    }
+
+    /** Premature completions of the current goal that were resumed without counting a failure. */
+    public int resumes() {
+        return resumes;
     }
 
     public int failures() {
@@ -49,12 +62,31 @@ public final class PathProgress {
      * @param elapsedTicks   ticks since the previous observation
      */
     public Verdict observe(double distance, double arrival, boolean navigating, double movedBlocks, int elapsedTicks) {
+        return observe(distance, arrival, navigating, movedBlocks, elapsedTicks, false);
+    }
+
+    /**
+     * Like {@link #observe(double, double, boolean, double, int)}. When {@code resumable} is true, a path that ends
+     * short of the goal after the unit has closed distance returns {@link Verdict#RESUME} instead of a failure.
+     * COMBAT chases a living entity and keeps the non-resumable rule.
+     */
+    public Verdict observe(double distance, double arrival, boolean navigating, double movedBlocks, int elapsedTicks,
+                           boolean resumable) {
         sinceIssue += Math.max(0, elapsedTicks);
         if (distance <= arrival) {
             reset();
             return Verdict.ARRIVED;
         }
         if (!navigating && sinceIssue > START_GRACE_TICKS) {
+            if (resumable && bestDistance != Double.MAX_VALUE && distance < bestDistance - MOVE_EPSILON) {
+                // The navigator ended short of the goal, but the unit is closer than at any earlier observation of
+                // this goal. The caller issues a new path; bestDistance keeps the progress, so this is bounded.
+                bestDistance = distance;
+                sinceIssue = 0;
+                idleTicks = 0;
+                resumes++;
+                return Verdict.RESUME;
+            }
             return fail();
         }
         boolean progressed = movedBlocks >= MOVE_EPSILON || distance < bestDistance - MOVE_EPSILON;

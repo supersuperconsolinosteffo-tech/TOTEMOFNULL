@@ -4573,6 +4573,50 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         return FormationLayout.arrivalFor(host.armies().settings().formationSpacing) + 0.5;
     }
 
+    /**
+     * Allowed shortfall of the measured minimum separation below the configured spacing. Positions are sampled once
+     * per check, so a measured value can be a few hundredths below the slot geometry.
+     */
+    private static final double SEPARATION_SAMPLING = 0.05;
+
+    /**
+     * One line per unit for a failing formation check: position, assigned slot, distance to it, and the navigator's
+     * owner, aim, failure and resume state. It also reports Citizens' navigating flag and margins, so a failure can be
+     * read without a second run.
+     */
+    private String unitDiagnostics(List<double[]> slots) {
+        Army army = liveArmy();
+        if (army == null) {
+            return " no-army";
+        }
+        StringBuilder sb = new StringBuilder();
+        int i = 0;
+        for (Bot b : army.bots()) {
+            Location at = host.armies().locationOf(b);
+            double[] slot = i < slots.size() ? slots.get(i) : null;
+            sb.append(" [u").append(i);
+            if (at != null) {
+                sb.append(" at=").append(fmt(at.getX())).append(',').append(fmt(at.getZ()));
+            }
+            if (slot != null) {
+                sb.append(" slot=").append(fmt(slot[0])).append(',').append(fmt(slot[1]));
+                if (at != null) {
+                    sb.append(" dSlot=").append(fmt(Math.hypot(at.getX() - slot[0], at.getZ() - slot[1])));
+                }
+            }
+            NPC npc = host.armies().npc(b);
+            if (npc != null) {
+                var params = npc.getNavigator().getDefaultParameters();
+                sb.append(" navigating=").append(npc.getNavigator().isNavigating())
+                        .append(" margins=").append(fmt(params.distanceMargin())).append('/')
+                        .append(fmt(params.pathDistanceMargin()));
+            }
+            sb.append(' ').append(host.armies().navigationDescription(b)).append(']');
+            i++;
+        }
+        return sb.toString();
+    }
+
     /** Distinct units closer than one body width (0.6 blocks): stacked NPCs. */
     private static long stackedPairs(List<Location> points) {
         long n = 0;
@@ -4683,9 +4727,18 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         }));
         // The leader is still. Each unit must reach its new slot within the tolerance and hold it.
         s.add(waitThen(this::allNearFollowSlots, 10000, () -> {
+            List<double[]> slots = followSlots(liveArmy());
             check("formation.follow.rotated-slots-settle", allNearFollowSlots(),
                     "slotTolerance=" + fmt(slotTolerance()) + " maxSlotError="
-                            + fmt(maxSlotError(followSlots(liveArmy()))));
+                            + fmt(maxSlotError(slots)) + unitDiagnostics(slots));
+            // After convergence the units keep their physical separation: the configured spacing, within sampling.
+            List<Location> at = positions(liveArmy());
+            double spacing = host.armies().settings().formationSpacing;
+            double minPair = minPairDistance(at);
+            check("formation.follow.rotated-min-separation",
+                    minPair >= spacing - SEPARATION_SAMPLING && stackedPairs(at) == 0,
+                    "minPairDistance=" + fmt(minPair) + " configured=" + fmt(spacing) + " stackedPairs="
+                            + stackedPairs(at) + " threshold=" + fmt(spacing - SEPARATION_SAMPLING));
         }));
         // Settle for 5 s after the rotation check (units keep walking to their slots until they are at rest), then
         // measure 3 s with the leader still.
