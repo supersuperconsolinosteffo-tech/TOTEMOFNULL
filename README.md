@@ -107,6 +107,8 @@ See `src/main/resources/config.yml`.
 
 **Formation precision:** a ROWS formation slot uses an arrival radius of `(formation.spacing - 0.6) / 2`, clamped to [0.5, 2.0] (0.95 at the default spacing of 2.5). This keeps neighbouring units at least one body width (0.6 blocks) apart. Other owners (BUILD, PASSIVE, REGROUP, COMBAT) keep their own navigation tolerances.
 
+**Formation status (known limitation):** with the leader at rest, FOLLOW units reach their slots (maxSlotError 0.00) with a minimum spacing of 2.50 blocks. After a leader turn, the units do not all converge to their rotated slots within the 1.45-block tolerance (measured 1.45–1.68 across runs), and the minimum spacing drops to 1.80. This is unresolved. See `IMPLEMENTATION_REPORT.md`, section "Open defects and limitations".
+
 **Skins:** a unit without a valid signed profile gets Citizens' default skin fetch and update turned off, so no request is made for it. A visible black skin requires a valid signed `skins.texture` and `skins.signature`. None is included in the repository, so none is verified (see IMPLEMENTATION_REPORT.md).
 
 **Formation keys:** `formation.type` (`ROWS` or `RING`), `formation.spacing` (1.0–4.0 blocks, default 2.5), `formation.row-width` (1–10 units per row, default 5), `formation.update-interval-ticks` (5–40 ticks, default 10), `army.follow-distance` (default 3.0).

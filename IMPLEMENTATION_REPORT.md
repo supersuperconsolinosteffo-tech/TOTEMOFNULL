@@ -733,34 +733,46 @@ Not automated, so not in these totals: skin persistence across respawn, promotio
   signed skin was applied and no visible skin was verified. Do not claim a black skin.
 
 ### Live formation results
-Evidence from CI runs `53036829471` (commit `a739cef`, same code as `a677117`), `53039926784` (commit `664f23d`, the final commit), and earlier runs.
+Latest evidence: CI run `53138759365` on commit `9068ad5` (functional 451 total, 444 PASS, 3 FAIL, 4 NOT_TESTED;
+unit 229/229). Earlier runs on `782499a` (`53135849753`) and `efffb10` (`53133378322`) show the same pattern. The
+check-run text is capped at about 65 KB, so the `no-runaway-navigation` line is truncated in that run. Its last
+visible result was PASS on `782499a`.
 
 | Check | Result |
 | --- | --- |
 | `formation.follow.units-at-slots` | PASS, maxSlotError 0.00 |
 | `formation.follow.no-overlap` | PASS, minPairDistance 2.50, stackedPairs 0 |
 | `formation.follow.neighbour-spacing` | PASS, mean neighbour slot distance 2.50 (configured 2.50) |
-| `formation.follow.rotates-with-leader` | PASS, 9/9 units behind the new facing after a turn |
-| `formation.follow.rotated-slots-settle` | **FAIL** in 4 of 4 runs with this check (1.45, 1.49, 1.67, 1.68 against a 1.45 tolerance), with the leader still and 5–10 s allowed |
-| `formation.guard.distributed` | PASS, minPairDistance 1.66–1.73, 9 distinct cells |
-| `formation.guard.units-at-slots` | PASS, maxSlotError 1.27–1.44 |
-| `behaviour.follow.repath-after-second-move` (phase 6) | Failed once, passed once on the same code (flaky) |
+| `formation.follow.multiple-rows` | PASS, 2 rows for 9 units |
+| `formation.follow.behind-leader` | PASS, 9/9 behind |
+| `formation.follow.rotates-with-leader` | PASS, 9/9 behind the new facing after a turn |
+| `formation.follow.rotated-slots-settle` | **FAIL**. maxSlotError 1.64 against a 1.45 tolerance (`u0` at 99.28, slot 100.45). Measured post-rotation errors across runs: 1.45, 1.46, 1.49, 1.64, 1.66, 1.67, 1.68 |
+| `formation.follow.rotated-min-separation` | **FAIL**. minPairDistance 1.80 against a 2.45 threshold (configured 2.50); stackedPairs 0 |
+| `formation.guard.distributed` | PASS, minPairDistance 1.66–1.73, 9 distinct cells (earlier runs) |
+| `formation.guard.units-at-slots` | PASS, maxSlotError 1.27–1.44 (earlier runs) |
+| `behaviour.follow.repath-after-second-move` | PASS on `9068ad5` (maxDistanceToLeader 6.16). Intermittent in earlier runs |
+| `behaviour.guard.*` (no-follow, hold-area, outside-threat) | PASS on `9068ad5` |
 
-The minimum live distance between distinct FOLLOW units is 2.50 blocks, measured at rest. There are no stacked
-units. Stability at rest holds (`no-runaway-navigation` maxMovedIn60Ticks 0.00).
+The minimum live distance between distinct FOLLOW units is 2.50 blocks when the formation is at rest. After a
+leader turn it falls to 1.80, so the rotated formation is not yet physically spaced as configured.
 
 ### Open defects and limitations
-- **Post-turn slot convergence is not met.** After the leader turns, the units rebuild behind the new facing, but
-  they do not all reach their rotated slots within the arrival tolerance. The maximum error stays above 1.45 for
-  at least 10 s with the leader still. Before the turn, the same units sat at 0.00. The likely cause is that a
-  unit stops at an aim that is off its new slot and the path does not continue, but this is not proven. The
-  per-unit log does not show it. Next step: log each unit's aim and failure state at the settle check.
-- The tolerance was not widened to pass this.
-- Phase 6 repath is intermittently failing for one unit (a path failure with the retry limit reached). Not
-  proven to be caused by this change.
+- **Rotated FOLLOW convergence is not met (unresolved).** After the leader turns, the units rebuild behind the new
+  facing but do not all reach their rotated slots within 1.45 blocks. The same check fails on every run with this
+  code. The slot error and the 1.80 separation persist with all three margin settings tried, 0.25 (`782499a`),
+  0.5 (`9068ad5`), and 0.95 (`c672cc1` and earlier). The margin is therefore not the limiting factor. The
+  Citizens margin reading from GitHub master (`withinMargin` then STUCK cancellation) did not hold on live runs.
+  The actual cause is not yet identified. `u0` stops about 1.2 blocks short of its rotated slot, with
+  obstacle probes showing clear terrain. Next step: per-unit navigator state (`isNavigating`, path remaining,
+  cancel reason, and path-failure state) captured at the settle check, before any further code change.
+- The tolerance was not widened to pass this. The milestone is not complete while this check fails.
+- **Rotated FOLLOW minimum separation** (1.80 against 2.45) fails for the same reason. It is a consequence of
+  the units not converging, and it is not separately diagnosed.
 - **Process note:** commit `a739cef` is an empty commit made only to re-run CI. It breaks the no-empty-commits
   rule. It was pushed and is not rewritten, because history must not be rewritten.
 - Citizens margin defaults come from GitHub master, not the pinned b4200 jar. Not verified against the jar.
+- The phase 6 repath check was intermittent across earlier runs (passed on `9068ad5`, failed on `c672cc1`). It
+  is not proven to be environmental.
 
 ### NOT_TESTED (carried forward)
 - `skin.black.applied`: needs `skins.texture` and `skins.signature` with a valid signed texture from a legitimate
