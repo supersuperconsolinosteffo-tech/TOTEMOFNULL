@@ -68,6 +68,12 @@ public final class UnitNavigator {
     static final double FORMATION_STOP_MARGIN = 0.5;
     /** Within this distance of its slot a formation unit takes an explicit path to the slot (see above). */
     static final double FINAL_APPROACH = 3.0;
+    /**
+     * A formation unit is settled only within this distance of its slot. Inside the arrival radius but outside this
+     * one, the unit keeps walking in (bounded by the usual resume and retry rules), so neighbours do not stop with
+     * errors that shrink the physical spacing. If those rules run out, the unit is accepted at the arrival radius.
+     */
+    static final double FORMATION_SETTLE = FORMATION_STOP_MARGIN;
 
     /**
      * Arrival, repath and Citizens margins for one owner's navigation. The values belong to the owner that issues the
@@ -233,9 +239,17 @@ public final class UnitNavigator {
         double distance = slotFinal ? here.distance(goal) : here.distance(a.aim);
         boolean navigating = npc.getNavigator().isNavigating();
         double aimArrival = a.aimIsFinal ? arrival : PathSegments.WAYPOINT_ARRIVAL;
+        boolean settling = slotFinal && precision.citizensPathfinder();
+        if (settling) {
+            aimArrival = Math.min(aimArrival, FORMATION_SETTLE);
+        }
         // Only formation slots resume after a premature path end. Other owners keep the failure rule unchanged.
         PathProgress.Verdict verdict = a.progress.observe(distance, aimArrival, navigating, moved(a, self), elapsedTicks,
                 precision.slotArrival());
+        if (settling && verdict == PathProgress.Verdict.FAILED && distance <= arrival) {
+            // The retry rules ran out while the unit is inside the arrival radius: accept it there, as before.
+            verdict = PathProgress.Verdict.ARRIVED;
+        }
         if (verdict == PathProgress.Verdict.ARRIVED && !a.aimIsFinal) {
             // A waypoint is reached, not the goal: the next pass aims at the next segment.
             cancel(npc);

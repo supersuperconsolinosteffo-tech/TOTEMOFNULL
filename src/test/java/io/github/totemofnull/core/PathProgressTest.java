@@ -149,4 +149,22 @@ class PathProgressTest {
         assertEquals(PathProgress.Verdict.FAILED, last);
         assertEquals(0, p.resumes());
     }
+
+    @Test
+    void aUnitOutsideTheSettleRadiusIsNotArrivedWhenItStops() {
+        // A formation unit that stopped 0.8 from its slot (outside the 0.5 settle radius, inside the 1.45 arrival) must
+        // not count as arrived: it is retried, and only accepted at the arrival radius once the retries run out.
+        PathProgress p = new PathProgress();
+        p.issued();
+        PathProgress.Verdict v = p.observe(0.8, 0.5, false, 0.0, 30, true);
+        assertTrue(v == PathProgress.Verdict.RETRY || v == PathProgress.Verdict.RESUME, v.toString());
+        assertNotEquals(PathProgress.Verdict.ARRIVED, v);
+    }
+
+    @Test
+    void aUnitWithinTheSettleRadiusIsArrived() {
+        PathProgress p = new PathProgress();
+        p.issued();
+        assertEquals(PathProgress.Verdict.ARRIVED, p.observe(0.4, 0.5, false, 0.0, 30, true));
+    }
 }
