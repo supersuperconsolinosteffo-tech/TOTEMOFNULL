@@ -152,8 +152,6 @@ jobs:
       - name: Run functional harness (four server phases plus one live-client phase)
         id: harness
         timeout-minutes: 90
-        env:
-          PHASES: "17 18 19 20" # TEMPORARY: precision sweep only; revert before the final CI run
         run: bash scripts/functional-test.sh
 
       - name: Publish functional check run

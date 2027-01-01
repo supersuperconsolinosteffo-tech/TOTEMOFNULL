@@ -844,6 +844,17 @@ failed with one check: `formation.follow.rotated-min-separation` measured minPai
 same code gave 2.47 in `53204554338` and 2.41 here. Functional: 467 total, 462 PASS, 1 FAIL, 4 NOT_TESTED. Unit tests and
 the live server test passed. The final CI result is therefore red.
 
+**Final-approach speed experiment (CI `53211979762` on `b0dfb15`).** The hypothesis was that full-speed units overshoot the completion point and curve away. `formation.final-speed` scales the speed on the final approach only. Phases 17-20 ran margin/speed pairs with three trials each: 0.10/0.30, 0.05/0.30, 0.10/0.15, 0.05/0.15. Results (minimum spacing at rest, threshold 2.45):
+
+| Margin / final speed | Trials (minPair) |
+| --- | --- |
+| 0.10 / 0.30 (phase 17) | 2.39, 2.43, 2.43 |
+| 0.05 / 0.30 (phase 18) | 2.47 (pass), 2.45, 2.42 |
+| 0.10 / 0.15 (phase 19) | 2.42, 2.42, 2.44 |
+| 0.05 / 0.15 (phase 20) | 2.44, 2.45, 2.40 |
+
+Every trial that reported convergence had `vConv` 0.0 at rest. Lowering the final speed did not remove the shortfall, so the overshoot hypothesis is rejected. At the 0.05 margin, the lower final speeds let trials converge where the earlier 0.05 sweep did not, but the spacing still sits at or near the threshold (one pass of 2.47 in 0.05/0.30, and the rest at 2.40-2.45). All 11 failures were `min-spacing`. The functional total was 96 checks (85 PASS, 11 FAIL). The temporary `PHASES` override was reverted in `build.yml` after this run.
+
 **Acceptance status: NOT MET.** The formation acceptance requires at least three independent trials, each at or above
 2.45 blocks. The dedicated 0.10 trials measured 2.45, 2.40, and 2.43 (`53201466515`). Two are below the threshold.
 The one passing rotation in the final run is a single trial, and it does not meet the three-trial requirement. The
