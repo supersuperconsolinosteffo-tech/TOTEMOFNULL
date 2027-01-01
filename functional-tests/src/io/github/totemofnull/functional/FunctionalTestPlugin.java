@@ -4887,14 +4887,19 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                     "slotTolerance=" + fmt(slotTolerance()) + " maxSlotError="
                             + fmt(maxSlotError(slots)) + unitDiagnostics(slots)
                             + (allNearFollowSlots() ? "" : " trace{" + String.join(" ", settleTrace) + "}"));
-            // After convergence the units keep their physical separation: the configured spacing, within sampling.
+        }));
+        // Separation is measured at rest, after the units have had 5 s to reach their slots. A unit still walking in
+        // (the convergence check above passes within the 1.45 tolerance) can be closer to its neighbour than at rest.
+        s.add(pause(100));
+        s.add(verify(() -> {
             List<Location> at = positions(liveArmy());
             double spacing = host.armies().settings().formationSpacing;
             double minPair = minPairDistance(at);
             check("formation.follow.rotated-min-separation",
                     minPair >= spacing - SEPARATION_SAMPLING && stackedPairs(at) == 0,
-                    "minPairDistance=" + fmt(minPair) + " configured=" + fmt(spacing) + " stackedPairs="
-                            + stackedPairs(at) + " threshold=" + fmt(spacing - SEPARATION_SAMPLING));
+                    "measuredAtRest=5s minPairDistance=" + fmt(minPair) + " configured=" + fmt(spacing)
+                            + " stackedPairs=" + stackedPairs(at) + " threshold=" + fmt(spacing - SEPARATION_SAMPLING)
+                            + " maxSlotError=" + fmt(maxSlotError(followSlots(liveArmy()))));
         }));
         // Settle for 5 s after the rotation check (units keep walking to their slots until they are at rest), then
         // measure 3 s with the leader still.
