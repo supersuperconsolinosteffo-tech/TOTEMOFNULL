@@ -108,6 +108,9 @@ public final class UnitNavigator {
         Precision precision;
         UUID entity;
         Location lastLocation;
+        /** The goal the last pass received, and the number of passes. Diagnostics only. */
+        Location lastGoal;
+        int passes;
         final FailedPathState failedPath = new FailedPathState();
 
         Assignment(Owner owner) {
@@ -144,6 +147,8 @@ public final class UnitNavigator {
         Assignment a = assignmentFor(bot, npc, who);
         a.precision = precision;
         Location goal = goalForAttempt.apply(a.progress.failures());
+        a.lastGoal = goal;
+        a.passes++;
         if (!isUsableGoal(npc, goal)) {
             // An invalid or unloadable goal is not evaluated, so it neither counts as a failure nor uses up retry time.
             cancel(npc);
@@ -314,7 +319,9 @@ public final class UnitNavigator {
             return "nav=none";
         }
         String aim = a.aim == null ? "-" : fmt(a.aim.getX()) + "," + fmt(a.aim.getY()) + "," + fmt(a.aim.getZ());
-        return "nav[owner=" + a.owner + " aim=" + aim + " final=" + a.aimIsFinal + " failed=" + a.failedPath.failed()
+        String goal = a.lastGoal == null ? "-" : fmt(a.lastGoal.getX()) + "," + fmt(a.lastGoal.getZ());
+        return "nav[owner=" + a.owner + " goal=" + goal + " passes=" + a.passes + " aim=" + aim + " final="
+                + a.aimIsFinal + " failed=" + a.failedPath.failed()
                 + " failures=" + a.progress.failures() + " failedTicks=" + a.failedPath.failedTicks()
                 + " rearms=" + a.failedPath.rearms() + " resumes=" + a.progress.resumes() + "]";
     }

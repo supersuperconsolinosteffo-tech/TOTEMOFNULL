@@ -278,15 +278,18 @@ public final class ArmyManager {
         }
         // Every unit has its own slot. A retry keeps that slot and moves it further out, so two units never aim at one
         // spot. The slot is recalculated each pass; UnitNavigator re-paths only when the goal has moved far enough.
+        // ROWS slots are fixed: a unit keeps its assigned slot whatever its failed attempts, so it is never driven to a
+        // slot shifted back by the retry ring. The retry ring is kept for RING, which has no assigned spots.
+        boolean rows = "ROWS".equals(settings.formationType);
         IntFunction<Location> goal;
         if (guard) {
             Location guardAnchor = usableGuardPoint(army);
             // An invalid or unloaded guard point falls back to the leader, so the units still follow a known position.
             Location anchor = guardAnchor != null ? guardAnchor : leader.getLocation();
-            goal = attempt -> guardSlot(anchor, index, count, PathSegments.retryRadius(0, attempt));
+            goal = attempt -> guardSlot(anchor, index, count, rows ? 0 : PathSegments.retryRadius(0, attempt));
         } else {
             Location anchor = leader.getLocation();
-            goal = attempt -> slotLocation(anchor, index, count, PathSegments.retryRadius(0, attempt));
+            goal = attempt -> slotLocation(anchor, index, count, rows ? 0 : PathSegments.retryRadius(0, attempt));
         }
         UnitNavigator.Outcome outcome = navigator.drive(bot, npc, MovementPolicy.Owner.MOVEMENT, goal, precision,
                 settings.formationUpdateTicks);

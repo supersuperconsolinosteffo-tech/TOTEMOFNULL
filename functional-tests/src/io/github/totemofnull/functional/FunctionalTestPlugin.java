@@ -4601,7 +4601,11 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             if (slot != null) {
                 sb.append(" slot=").append(fmt(slot[0])).append(',').append(fmt(slot[1]));
                 if (at != null) {
-                    sb.append(" dSlot=").append(fmt(Math.hypot(at.getX() - slot[0], at.getZ() - slot[1])));
+                    double d = Math.hypot(at.getX() - slot[0], at.getZ() - slot[1]);
+                    sb.append(" dSlot=").append(fmt(d));
+                    if (d > slotTolerance()) {
+                        sb.append(' ').append(obstacleProbe(at, slot));
+                    }
                 }
             }
             NPC npc = host.armies().npc(b);
@@ -4615,6 +4619,31 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             i++;
         }
         return sb.toString();
+    }
+
+    /**
+     * The blocks and entities between a unit and its slot, for a unit outside tolerance. Blocks are sampled on the
+     * slot's column at the unit's height and one block above; entities within 1.5 blocks of the slot are listed.
+     */
+    private String obstacleProbe(Location at, double[] slot) {
+        org.bukkit.World w = at.getWorld();
+        int y = at.getBlockY();
+        int zs = (int) Math.floor(slot[1]);
+        int x0 = (int) Math.floor(Math.min(at.getX(), slot[0]));
+        int x1 = (int) Math.floor(Math.max(at.getX(), slot[0]));
+        StringBuilder sb = new StringBuilder("probe{");
+        for (int x = x0; x <= x1 + 1 && x <= x0 + 8; x++) {
+            for (int dy = 0; dy <= 1; dy++) {
+                org.bukkit.block.Block b = w.getBlockAt(x, y + dy, zs);
+                sb.append(x).append(',').append(y + dy).append('=').append(b.getType().name())
+                        .append(b.isPassable() ? "(p) " : "(s) ");
+            }
+        }
+        sb.append("entities=");
+        for (org.bukkit.entity.Entity e : w.getNearbyEntities(new Location(w, slot[0], y, slot[1]), 1.5, 2.0, 1.5)) {
+            sb.append(e.getType().name()).append(' ');
+        }
+        return sb.append('}').toString();
     }
 
     /** Distinct units closer than one body width (0.6 blocks): stacked NPCs. */
