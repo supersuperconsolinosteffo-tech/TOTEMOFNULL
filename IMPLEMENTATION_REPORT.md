@@ -795,6 +795,69 @@ Functional totals: the summary reported 451 total on `0e650a4` and 467 total on 
 phases 14 and 15 (restart and reassign checks), which the earlier check-run text did not list. The cause of the
 difference was not investigated further, and no check was added or removed for this milestone.
 
+### Precision experiments and closed-loop final approach (latest round)
+
+Starting state: local HEAD, `origin/arena/a2bb87de-totemofnull` and `9851125` were identical and the tree was clean.
+The previous round's result was: rotation settled (max slot error 0.24), rest minimum spacing 2.38 against 2.45.
+
+**Experiments.** `formation.stop-margin` is a config key (default 0.10, range 0.05-0.5). Phases 17-20 run one fresh
+server per margin with identical geometry: nine FOLLOW soldiers, three leader moves (east, south, west), convergence
+as a stable one-second window inside the slot tolerance, rest snapshots at 5 s and 8 s. Each trial reports per-unit
+slot error, pairwise minimum spacing, drift after convergence, stationary travel, and convergence ticks. Navigation
+state (owner, passes, failures, rearms, resumes, events) comes from the existing `unitDiagnostics` output, printed
+for any trial below the spacing threshold. Results (minimum physical spacing at rest, three trials each):
+
+| Margin | Without correction (CI `53195495886`) | With correction, settle = margin (CI `53198681035`) | With correction, settle 0.03 (CI `53201466515`) |
+| --- | --- | --- | --- |
+| 0.25 | not captured in the fetched output | 2.42, 2.29, 2.25 | 2.37, 2.40, 2.37 |
+| 0.20 | 2.35, 2.29, 2.42 (max error 0.15-0.20) | 2.29, 2.34, 2.38 | 2.33, 2.36, 2.36 (max error 0.16-0.20) |
+| 0.10 | 2.42, 2.38, 2.43 (max error 0.09-0.10) | 2.44, 2.44, 2.35 (max error 0.09-0.10) | **2.45, 2.40, 2.43** (max error 0.08-0.10) |
+| 0.05 | no trial converged (max error 6-14 blocks) | no trial converged (max error 10-18 blocks) | no trial converged (max error 7-18 blocks) |
+
+Convergence time at 0.10 was 102-142 ticks without correction and 178-210 ticks with it. Every converged trial had
+zero overlapping NPCs, zero drift after convergence, zero stationary travel over the 3-second window, and 9/9
+units behind the leader. Each trial with a pass on the slot-error check passed it within the unchanged 1.45 tolerance.
+
+**Root cause of the spacing shortfall.** Two neighbours in one column stop on opposite sides of their slots, and
+their along-column errors add up. The spacing is `2.50 - (error_a + error_b)` in that direction, so the rest errors
+had to be below about 0.025 each to meet 2.45. Citizens completes a path when the unit is within the margin of its
+node, so the margin set the rest error, and the margin could not go lower: 0.05 did not converge in any trial.
+
+**Correction implemented (MOVEMENT-owned, bounded).** When Citizens completes a formation final approach outside the
+settle radius, the unit gets a corrected single-node path. The node is the slot moved one margin further along the
+line from the unit through the slot. Citizens completes a single-node path when the unit is within the margin of that
+node, so the first completion point on that line is the slot. Corrections are limited to `MAX_CORRECTIONS` (4) per
+slot goal. The settle radius (0.03) is tighter than the margin, so a unit is accepted only when it is really at the
+slot. After the corrections are used up, it is accepted at the margin, as before. The arrival tolerance (1.45) is
+unchanged. The geometry is unit-tested (`settleAimMakesTheFirstCompletionPointTheSlot`).
+
+**Default and final CI.** The best tested margin is 0.10, and the default is now 0.10 (`config.yml`,
+`PluginSettings`). The margin sweep phases are off by default and run only when `PHASES` is set.
+
+Final CI run `53204554338` on commit `13f4376`: unit 234/234; functional 467 total, 463 PASS, 0 FAIL, 4 NOT_TESTED.
+In this run `formation.follow.rotated-min-separation` passed with minPairDistance 2.47 and maxSlotError 0.08 (one
+rotation in phase 16). `behaviour.follow.repath-after-second-move` passed, and so did the GUARD, REGROUP,
+GUARD-to-FOLLOW, combat, and BUILD checks.
+
+**Acceptance status: NOT MET.** The formation acceptance requires at least three independent trials, each at or above
+2.45 blocks. The dedicated 0.10 trials measured 2.45, 2.40, and 2.43 (`53201466515`). Two are below the threshold.
+The one passing rotation in the final run is a single trial, and it does not meet the three-trial requirement. The
+minimum spacing is also not robust at 0.10, because the controller does not yet bring units closer than the margin.
+The remaining shortfall comes from how the units curve into the completion zone, which this round did not resolve.
+
+**Alpha release (v0.1.0-alpha.1): not published.** The release is conditional on the formation acceptance, which is
+not met, so no tag or GitHub release was created. No production JAR was built or verified in this round. Local Maven
+is not available in this sandbox, and the CI artifacts are not reachable from here.
+
+**Remaining NOT_TESTED checks, investigated this round:**
+- `skin.black.applied`: needs a valid signed `skins.texture` and `skins.signature`. No legitimate source is available
+  from this environment, so no signed profile was invented.
+- `void-link.restart-with-three-armies`: needs a runner phase that restarts with three armies. The phase split is not
+  written yet.
+- `mode.totem-destroyed.transfer-by-pickup`: needs a second real client to pick up a dropped Totem. The harness drives
+  only one client in that phase.
+- `admin.tab-completion.permission-aware`: needs a client `tab_complete` exchange. Not automated in this harness.
+
 ### Live formation results (earlier evidence, before the convergence work)
 Earlier evidence: CI run `53138759365` on commit `9068ad5` (functional 451 total, 444 PASS, 3 FAIL, 4 NOT_TESTED;
 unit 229/229). Earlier runs on `782499a` (`53135849753`) and `efffb10` (`53133378322`) show the same pattern. The

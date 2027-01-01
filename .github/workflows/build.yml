@@ -167,18 +167,6 @@ jobs:
           cat functional-results.txt >> functional-check.txt 2>/dev/null || true
           python3 scripts/ci/publish_check.py "Functional results" "$conclusion" "$(cat functional-line.txt)" functional-line.txt functional-check.txt
 
-      - name: Publish formation precision check run
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # Phases 17-20 have their own check run, so their per-trial lines are not cut off by the main text limit.
-          conclusion=failure
-          if [ "${{ steps.harness.outcome }}" = "success" ]; then conclusion=success; fi
-          { echo "Formation precision: phases 17-20, one fresh server per formation.stop-margin"; grep -E '^FT\|(17|18|19|20)\|' functional-results.txt 2>/dev/null || echo "no precision lines"; } > precision-check.txt
-          head -1 precision-check.txt > precision-line.txt
-          python3 scripts/ci/publish_check.py "Formation precision" "$conclusion" "$(cat precision-line.txt)" precision-line.txt precision-check.txt
-
       - name: Upload functional diagnostics
         if: always()
         uses: actions/upload-artifact@v4
