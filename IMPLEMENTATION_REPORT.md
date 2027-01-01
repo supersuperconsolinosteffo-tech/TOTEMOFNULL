@@ -839,6 +839,11 @@ In this run `formation.follow.rotated-min-separation` passed with minPairDistanc
 rotation in phase 16). `behaviour.follow.repath-after-second-move` passed, and so did the GUARD, REGROUP,
 GUARD-to-FOLLOW, combat, and BUILD checks.
 
+A second CI run on the final commit `a748052` (run `53206309633`, docs and workflow changes only after `13f4376`)
+failed with one check: `formation.follow.rotated-min-separation` measured minPairDistance 2.41 (maxSlotError 0.10). The
+same code gave 2.47 in `53204554338` and 2.41 here. Functional: 467 total, 462 PASS, 1 FAIL, 4 NOT_TESTED. Unit tests and
+the live server test passed. The final CI result is therefore red.
+
 **Acceptance status: NOT MET.** The formation acceptance requires at least three independent trials, each at or above
 2.45 blocks. The dedicated 0.10 trials measured 2.45, 2.40, and 2.43 (`53201466515`). Two are below the threshold.
 The one passing rotation in the final run is a single trial, and it does not meet the three-trial requirement. The
