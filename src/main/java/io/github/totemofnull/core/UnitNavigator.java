@@ -59,7 +59,8 @@ public final class UnitNavigator {
      * the stop margin of that corner, up to about 1.2 blocks from the slot (CI 53173162827).</li>
      * </ul>
      * Far from a slot the A* pathfinder is used. Within {@link #FINAL_APPROACH} the unit is sent on an explicit path
-     * whose only node is the slot, so it completes within {@link #FORMATION_STOP_MARGIN} of the slot itself.
+     * whose only node is the slot. Completion is within the stop margin of that node, and a corrected aim (see
+     * {@link #settleAim}) places the completion point on the slot itself.
      *
      * <p>{@link #FORMATION_PATH_MARGIN} is the distance at which the A* search accepts a node as the goal. The nearest
      * block centre to a block corner is 0.71 away, so 0.75 always reaches a node next to the goal corner.
@@ -91,7 +92,7 @@ public final class UnitNavigator {
      * Inside the arrival radius but outside this one, the unit keeps walking in (bounded by the usual resume and retry rules), so neighbours do not stop with
      * errors that shrink the physical spacing. If those rules run out, the unit is accepted at the arrival radius.
      */
-    static final double FORMATION_SETTLE = FORMATION_STOP_MARGIN;
+    static final double FORMATION_SETTLE = 0.03;
 
     /**
      * Arrival, repath and Citizens margins for one owner's navigation. The values belong to the owner that issues the
@@ -129,7 +130,8 @@ public final class UnitNavigator {
 
         /**
          * Formation tolerances with an explicit stop margin, from the {@code formation.stop-margin} setting. The stop
-         * margin is also the settle radius: a formation unit is settled only within it (see {@link #FORMATION_SETTLE}).
+         * margin is the completion radius of a corrected final approach. A formation unit is settled only within
+         * {@link #FORMATION_SETTLE}, which is tighter (see {@link #settleAim}).
          */
         public static Precision formation(double arrival, double stopMargin) {
             return new Precision(arrival, FORMATION_REPATH, Math.min(FORMATION_PATH_MARGIN, arrival),
@@ -270,9 +272,12 @@ public final class UnitNavigator {
         double aimArrival = a.aimIsFinal ? arrival : PathSegments.WAYPOINT_ARRIVAL;
         boolean settling = slotFinal && precision.citizensPathfinder();
         if (settling) {
-            aimArrival = Math.min(aimArrival, precision.distanceMargin());
+            // Accepted only at the settle radius, which is tighter than the completion margin (see settleAim). After the
+            // corrections are used up, the unit is accepted at the completion margin, as before.
+            double accept = a.corrections >= MAX_CORRECTIONS ? precision.distanceMargin() : FORMATION_SETTLE;
+            aimArrival = Math.min(aimArrival, accept);
         }
-        if (settling && !navigating && distance > precision.distanceMargin() && distance <= arrival
+        if (settling && !navigating && distance > FORMATION_SETTLE && distance <= arrival
                 && a.corrections < MAX_CORRECTIONS) {
             // Citizens completed the path outside the settle radius. Aim one margin beyond the slot, on the far side from
             // the unit: completion fires at the first point within the margin of that node, which is the slot itself.
