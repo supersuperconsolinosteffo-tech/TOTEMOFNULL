@@ -190,15 +190,15 @@ run_phase() {
     set_void_link_mode "$SERVER_TOTEM_DESTROYED" TOTEM_DESTROYED || { fail "phase 9: could not set void-link-mode"; return; }
     timeout="$LIVE_TIMEOUT"
   fi
-  if [ "$n" = "10" ]; then
+  if [ "$n" -ge 17 ] && [ "$n" -le 20 ]; then
     # Formation precision: a fresh directory per formation.stop-margin. Everything else is identical.
-    if [ "$n" -ge 17 ] && [ "$n" -le 20 ]; then
-      local margin
-      case "$n" in 17) margin=0.20 ;; 18) margin=0.10 ;; 19) margin=0.05 ;; 20) margin=0.25 ;; esac
-      prepare_server "$dir"
-      set_formation_stop_margin "$dir" "$margin" || { fail "phase $n: could not set formation.stop-margin"; return; }
-      timeout="$LIVE_TIMEOUT"
-    fi
+    local margin
+    case "$n" in 17) margin=0.20 ;; 18) margin=0.10 ;; 19) margin=0.05 ;; 20) margin=0.25 ;; esac
+    prepare_server "$dir"
+    set_formation_stop_margin "$dir" "$margin" || { fail "phase $n: could not set formation.stop-margin"; return; }
+    timeout="$LIVE_TIMEOUT"
+  fi
+  if [ "$n" = "10" ]; then
     # Fresh directory configured for ADMIN_RECALL.
     prepare_server "$SERVER_ADMIN_RECALL"
     set_void_link_mode "$SERVER_ADMIN_RECALL" ADMIN_RECALL || { fail "phase 10: could not set void-link-mode"; return; }
