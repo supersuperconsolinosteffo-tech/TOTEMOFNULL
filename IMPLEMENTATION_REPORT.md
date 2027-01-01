@@ -855,8 +855,29 @@ the live server test passed. The final CI result is therefore red.
 
 Every trial that reported convergence had `vConv` 0.0 at rest. Lowering the final speed did not remove the shortfall, so the overshoot hypothesis is rejected. At the 0.05 margin, the lower final speeds let trials converge where the earlier 0.05 sweep did not, but the spacing still sits at or near the threshold (one pass of 2.47 in 0.05/0.30, and the rest at 2.40-2.45). All 11 failures were `min-spacing`. The functional total was 96 checks (85 PASS, 11 FAIL). The temporary `PHASES` override was reverted in `build.yml` after this run.
 
+**Root-cause analysis of the residual error (run `53212892859`, commit `b63bcf8`, measured data).**
+- The shortfall is along the slot axis. For every closest pair in the failing trials, the pair distance lies on the slot-to-slot axis (perpendicular offset at most 0.10), and the slot spacing is exactly 2.50. So the slot geometry is exact, and the deficit equals the sum of the two units' errors along that axis. No stacking or sideways displacement was seen.
+- The error depends on the correction count. Units that settled without a correction ended within 0.03 of their slot (31 samples, mean 0.019). Units that used all four corrections ended 0.04-0.10 away (81 samples, mean 0.075). The correction loop is where the error comes from.
+- Citizens completes a single-node path when the unit enters the completion sphere (radius `formation.stop-margin`) around the node. A unit that enters the sphere off the correction line stops at up to one margin from the slot. Re-aiming after completion therefore cannot bring a unit closer than the margin.
+
+**Experiment: closed-loop re-aim (run `53215034007`, commit `835b690`, reverted in `9ba5628`).** Units within 0.5 blocks of their slot were re-aimed every pass, with the correction budget raised to 12. Result: 24 units still exhausted the budget at 0.04-0.10, four of five acceptance trials failed at 2.40-2.44, and the rotated check regressed to minimum spacing 2.10 with a maximum slot error of 0.47. The change was reverted. Re-aiming does not remove the completion-sphere limit.
+
+**Five-trial acceptance at the shipped defaults (run `53217362489`, commit `9ba5628`).** Phase 17 runs five independent leader moves (east, south, west, north, east) at `formation.stop-margin` 0.10 and `formation.final-speed` 1.00:
+
+| Trial | Minimum spacing at rest | Result |
+| --- | --- | --- |
+| 1 | 2.43 | FAIL |
+| 2 | 2.44 | FAIL |
+| 3 | at least 2.45 (exact value not in the check output) | PASS |
+| 4 | 2.40 | FAIL |
+| 5 | 2.39 | FAIL |
+
+Acceptance needs all five at or above 2.45, so it is NOT MET. The rotated check `formation.follow.rotated-min-separation` passed in this run. The full suite was 505 total, 497 PASS, 4 FAIL (the four precision trials above), and 4 NOT_TESTED.
+
+**Next milestone for formation.** The controller needs a different final-approach mechanism, not more margin or speed values. Options in order of evidence: (1) damp the approach so units stop with near-zero velocity inside the completion sphere; (2) use a completion sphere smaller than the settle target, which needs Citizens' physics to allow it; (3) change the acceptance geometry. Option (3) would change the requirement and is not taken without the user's approval.
+
 **Acceptance status: NOT MET.** The formation acceptance requires at least three independent trials, each at or above
-2.45 blocks. The dedicated 0.10 trials measured 2.45, 2.40, and 2.43 (`53201466515`). Two are below the threshold.
+2.45 blocks (the later five-trial run above gives the current result). The dedicated 0.10 trials measured 2.45, 2.40, and 2.43 (`53201466515`). Two are below the threshold.
 The one passing rotation in the final run is a single trial, and it does not meet the three-trial requirement. The
 minimum spacing is also not robust at 0.10, because the controller does not yet bring units closer than the margin.
 The remaining shortfall comes from how the units curve into the completion zone, which this round did not resolve.
