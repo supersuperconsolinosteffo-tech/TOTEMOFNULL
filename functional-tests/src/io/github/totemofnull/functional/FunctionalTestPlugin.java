@@ -4841,7 +4841,8 @@ public final class FunctionalTestPlugin extends JavaPlugin {
     }
 
     private String precisionTag() {
-        return "formation.precision.m" + fmt(host.armies().settings().formationStopMargin);
+        return "formation.precision.m" + fmt(host.armies().settings().formationStopMargin) + ".s"
+                + fmt(host.armies().settings().formationFinalSpeed);
     }
 
     private List<Step> precisionSteps(Player leader) {
@@ -4884,9 +4885,18 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                     return false;
                 }
                 List<Location> at = positions(army);
+                List<Location> previous = window.peekLast();
                 window.addLast(at);
                 if (window.size() > PRECISION_WINDOW) {
                     window.removeFirst();
+                }
+                if (previous != null && previous.size() == at.size()) {
+                    // Largest unit speed over the last poll (2 ticks), in blocks per tick.
+                    double vmax = 0;
+                    for (int i = 0; i < at.size(); i++) {
+                        vmax = Math.max(vmax, previous.get(i).distance(at.get(i)) / 2.0);
+                    }
+                    memo.put(id + ".vnow", vmax);
                 }
                 if (window.size() < PRECISION_WINDOW || at.size() != army.size()) {
                     return false;
@@ -4904,6 +4914,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             }, PRECISION_CONVERGE_TICKS, met -> {
                 memo.put(id + ".converged", met);
                 memo.put(id + ".ticks", polls[0] * 2);
+                memo.put(id + ".vconv", memo.get(id + ".vnow"));
                 next.run();
             });
         });
@@ -4945,7 +4956,8 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                     .append(fmt(rest.get(i).getX())).append(',').append(fmt(rest.get(i).getZ()));
         }
         long behind = rest == null ? 0 : rest.stream().filter(p -> behindLeader(p, leader, 2.0)).count();
-        String detail = " ticks=" + memo.get(id + ".ticks") + " spacing=" + fmt(spacing) + " meanSlot="
+        String detail = " ticks=" + memo.get(id + ".ticks") + " vConv=" + memo.get(id + ".vconv") + " spacing="
+                + fmt(spacing) + " meanSlot="
                 + fmt(meanSlot) + " maxSlotError=" + fmt(maxError) + " minPair=" + fmt(minPair) + " stacked=" + stacked
                 + " drift=" + fmt(drift) + " stationary=" + fmt(stationary) + " behind=" + behind + "/"
                 + (rest == null ? 0 : rest.size()) + " |" + per;

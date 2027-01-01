@@ -110,14 +110,14 @@ public final class UnitNavigator {
      *                       keep the NPC's own pathfinder.
      */
     public record Precision(double arrival, double repath, double pathMargin, double distanceMargin,
-                            boolean slotArrival, boolean citizensPathfinder) {
+                            boolean slotArrival, boolean citizensPathfinder, double finalSpeed) {
 
         /**
          * The tolerances every owner used before formation precision. The Citizens margins of the NPC are left as they
          * are (NaN), so these paths behave as they did before this class set any margins.
          */
         public static Precision standard(double arrival) {
-            return new Precision(arrival, REPATH_DISTANCE, Double.NaN, Double.NaN, false, false);
+            return new Precision(arrival, REPATH_DISTANCE, Double.NaN, Double.NaN, false, false, 1.0);
         }
 
         /**
@@ -135,8 +135,17 @@ public final class UnitNavigator {
          * {@link #FORMATION_SETTLE}, which is tighter (see {@link #settleAim}).
          */
         public static Precision formation(double arrival, double stopMargin) {
+            return formation(arrival, stopMargin, 1.0);
+        }
+
+        /**
+         * Formation tolerances with an explicit final-approach speed, as a fraction of the NPC's base speed. The final
+         * approach is the last {@link #FINAL_APPROACH} blocks to a slot. A slower final approach lets the unit's speed
+         * fall before its completion point, so it does not pass the point and curve away (see the precision notes).
+         */
+        public static Precision formation(double arrival, double stopMargin, double finalSpeed) {
             return new Precision(arrival, FORMATION_REPATH, Math.min(FORMATION_PATH_MARGIN, arrival),
-                    Math.min(stopMargin, arrival), true, true);
+                    Math.min(stopMargin, arrival), true, true, finalSpeed);
         }
 
         /** True when the Citizens margins are the NPC's own values. */
@@ -155,6 +164,8 @@ public final class UnitNavigator {
     private final Map<Integer, double[]> originalMargins = new HashMap<>();
     /** The pathfinder type each NPC had before this class first changed it. Restored on every standard path. */
     private final Map<Integer, PathfinderType> originalPathfinders = new HashMap<>();
+    /** The base speed each NPC had before this class first changed it. Restored on every non-final path. */
+    private final Map<Integer, Float> originalSpeeds = new HashMap<>();
 
     private static final class Assignment {
         final Owner owner;
@@ -167,6 +178,8 @@ public final class UnitNavigator {
         boolean aimIsFinal;
         /** True when the current path is the explicit final approach to a formation slot (see {@link #FINAL_APPROACH}). */
         boolean finalLeg;
+        /** Whether the current path is a formation final approach issued at its final speed. */
+        boolean slowLeg;
         /** Corrected final-approach paths issued toward the current slot (see {@link #settleAim}). */
         int corrections;
         Location destination;
@@ -326,7 +339,7 @@ public final class UnitNavigator {
             a.progress.issued();
             noTeleport(npc);
             // Combat uses the NPC's own margins, whatever a formation owner set on this NPC before.
-            applyMargins(npc, Precision.standard(REPATH_DISTANCE));
+            applyMargins(npc, Precision.standard(REPATH_DISTANCE), false);
             npc.getNavigator().setTarget(target, false);
         }
         if (a.failedPath.failed()) {
@@ -380,7 +393,7 @@ public final class UnitNavigator {
         if (assignments.remove(botId) != null) {
             cancel(npc);
             if (isSpawned(npc)) {
-                applyMargins(npc, Precision.standard(REPATH_DISTANCE));
+                applyMargins(npc, Precision.standard(REPATH_DISTANCE), false);
             }
         }
     }
@@ -417,7 +430,9 @@ public final class UnitNavigator {
         return "nav[owner=" + a.owner + " goal=" + goal + " passes=" + a.passes + " aim=" + aim + " final="
                 + a.aimIsFinal + " failed=" + a.failedPath.failed()
                 + " failures=" + a.progress.failures() + " failedTicks=" + a.failedPath.failedTicks()
-                + " rearms=" + a.failedPath.rearms() + " resumes=" + a.progress.resumes() + "]";
+                + " rearms=" + a.failedPath.rearms() + " resumes=" + a.progress.resumes()
+                + " corrections=" + a.corrections + " slow=" + a.slowLeg
+                + (a.precision == null ? "" : " speed=" + fmt(a.precision.finalSpeed())) + "]";
     }
 
     private Outcome apply(Bot bot, NPC npc, Assignment a, Location goal, PathProgress.Verdict verdict,
@@ -461,9 +476,10 @@ public final class UnitNavigator {
 
     private void issue(NPC npc, Assignment a, Location aim, boolean fresh) {
         noTeleport(npc);
-        applyMargins(npc, a.precision);
         Location here = npc.getEntity().getLocation();
         a.finalLeg = a.precision.citizensPathfinder() && a.aimIsFinal && here.distance(aim) <= FINAL_APPROACH;
+        a.slowLeg = a.finalLeg;
+        applyMargins(npc, a.precision, a.slowLeg);
         if (a.finalLeg) {
             // Final approach: a one-node explicit path to the slot. Citizens completes it within the stop margin of the
             // slot itself, not of a block corner (see the class constant comment).
@@ -491,11 +507,13 @@ public final class UnitNavigator {
      * Sets the Citizens margins and pathfinder for the next path of this NPC. Called before every path the navigator
      * issues. Formation slots use Citizens' A* pathfinder; every other owner gets the NPC's original values.
      */
-    private void applyMargins(NPC npc, Precision precision) {
+    private void applyMargins(NPC npc, Precision precision, boolean finalApproach) {
         var params = npc.getNavigator().getDefaultParameters();
         double[] original = originalMargins.computeIfAbsent(npc.getId(),
                 id -> new double[]{params.distanceMargin(), params.pathDistanceMargin()});
         PathfinderType originalType = originalPathfinders.computeIfAbsent(npc.getId(), id -> params.pathfinderType());
+        float originalSpeed = originalSpeeds.computeIfAbsent(npc.getId(), id -> params.baseSpeed());
+        params.baseSpeed(finalApproach ? (float) precision.finalSpeed() : originalSpeed);
         if (precision.keepsNpcMargins()) {
             params.distanceMargin(original[0]).pathDistanceMargin(original[1]);
         } else {

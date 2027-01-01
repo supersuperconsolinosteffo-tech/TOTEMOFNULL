@@ -125,15 +125,16 @@ open(cfg, 'w', encoding='utf-8').write(new)
 PY
 }
 
-# Writes a fresh plugin config with formation.stop-margin set to the given value (the only difference from defaults).
-set_formation_stop_margin() {
+# Writes a fresh plugin config with one formation key (stop-margin or final-speed) set to the given value. The default
+# config is taken from the built jar, so only that one value differs from the shipped defaults.
+set_formation_value() {
   local cfg="$1/plugins/TotemOfNull/config.yml"
   mkdir -p "$(dirname "$cfg")"
-  python3 - "$cfg" "$2" <<'PY' || return 1
+  python3 - "$cfg" "$2" "$3" <<'PY' || return 1
 import re, sys, zipfile
-cfg, value = sys.argv[1], sys.argv[2]
+cfg, key, value = sys.argv[1], sys.argv[2], sys.argv[3]
 text = zipfile.ZipFile('target/TotemOfNull.jar').read('config.yml').decode('utf-8')
-new, count = re.subn(r'(?m)^(\s*stop-margin:)\s*\S+', r'\g<1> ' + value, text)
+new, count = re.subn(r'(?m)^(\s*' + re.escape(key) + r':)\s*\S+', r'\g<1> ' + value, text)
 if count != 1:
     sys.exit(1)
 open(cfg, 'w', encoding='utf-8').write(new)
@@ -194,10 +195,16 @@ run_phase() {
   fi
   if [ "$n" -ge 17 ] && [ "$n" -le 20 ]; then
     # Formation precision: a fresh directory per formation.stop-margin. Everything else is identical.
-    local margin
-    case "$n" in 17) margin=0.10 ;; 18) margin=0.20 ;; 19) margin=0.25 ;; 20) margin=0.05 ;; esac
+    local margin speed
+    case "$n" in
+      17) margin=0.10; speed=0.30 ;;
+      18) margin=0.05; speed=0.30 ;;
+      19) margin=0.10; speed=0.15 ;;
+      20) margin=0.05; speed=0.15 ;;
+    esac
     prepare_server "$dir"
-    set_formation_stop_margin "$dir" "$margin" || { fail "phase $n: could not set formation.stop-margin"; return; }
+    set_formation_value "$dir" stop-margin "$margin" || { fail "phase $n: could not set formation.stop-margin"; return; }
+    set_formation_value "$dir" final-speed "$speed" || { fail "phase $n: could not set formation.final-speed"; return; }
     timeout="$LIVE_TIMEOUT"
   fi
   if [ "$n" = "10" ]; then
