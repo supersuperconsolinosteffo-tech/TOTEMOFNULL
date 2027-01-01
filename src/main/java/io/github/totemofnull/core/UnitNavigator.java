@@ -9,6 +9,7 @@ import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.IntFunction;
@@ -49,17 +50,24 @@ public final class UnitNavigator {
     static final double FORMATION_REPATH = 1.0;
     /**
      * Citizens' A* margins for formation slots. A formation unit uses Citizens' own pathfinder (PathfinderType.CITIZENS),
-     * not the Minecraft pathfinder that NPCs use by default. The Minecraft pathfinder ends a path at a node within one
-     * block of the destination block (vanilla {@code moveTo} uses a reach of 1), so a unit stopped one block short of
-     * its slot and reported COMPLETE (live evidence, CI run 53169923242). The A* pathfinder ends a path within
-     * {@link #FORMATION_STOP_MARGIN} of the slot.
+     * not the Minecraft pathfinder that NPCs use by default. Live evidence (CI 53169923242) showed two causes, both
+     * measured on the NPC's own path:
+     * <ul>
+     * <li>The Minecraft pathfinder ends a path at a node within one block of the destination block (vanilla
+     * {@code moveTo} uses a reach of 1). Units stopped one block short and reported COMPLETE.</li>
+     * <li>Citizens' A* goal is the block corner the target floors to (VectorGoal), so a path to a slot completes within
+     * the stop margin of that corner, up to about 1.2 blocks from the slot (CI 53173162827).</li>
+     * </ul>
+     * Far from a slot the A* pathfinder is used. Within {@link #FINAL_APPROACH} the unit is sent on an explicit path
+     * whose only node is the slot, so it completes within {@link #FORMATION_STOP_MARGIN} of the slot itself.
      *
      * <p>{@link #FORMATION_PATH_MARGIN} is the distance at which the A* search accepts a node as the goal. The nearest
-     * block centre to any point is at most 0.71 away, so 0.75 always reaches a centre next to the slot. Arrival is
-     * measured to the slot, which the stop margin keeps inside the arrival radius.
+     * block centre to a block corner is 0.71 away, so 0.75 always reaches a node next to the goal corner.
      */
     static final double FORMATION_PATH_MARGIN = 0.75;
     static final double FORMATION_STOP_MARGIN = 0.5;
+    /** Within this distance of its slot a formation unit takes an explicit path to the slot (see above). */
+    static final double FINAL_APPROACH = 3.0;
 
     /**
      * Arrival, repath and Citizens margins for one owner's navigation. The values belong to the owner that issues the
@@ -122,6 +130,8 @@ public final class UnitNavigator {
         Location aimGoal;
         /** True when the aim is the final goal rather than a waypoint. */
         boolean aimIsFinal;
+        /** True when the current path is the explicit final approach to a formation slot (see {@link #FINAL_APPROACH}). */
+        boolean finalLeg;
         Location destination;
         /** The tolerances of the owner that issued the current path. */
         Precision precision;
@@ -379,7 +389,9 @@ public final class UnitNavigator {
                 return Outcome.MOVING;
             }
             default -> {
-                if (a.destination == null || a.destination.distance(aim) > a.precision.repath()) {
+                boolean enteredFinalApproach = a.precision.citizensPathfinder() && a.aimIsFinal && !a.finalLeg
+                        && npc.getEntity().getLocation().distance(aim) <= FINAL_APPROACH;
+                if (a.destination == null || a.destination.distance(aim) > a.precision.repath() || enteredFinalApproach) {
                     issue(npc, a, aim, false);
                 } else if (!navigating) {
                     issue(npc, a, aim, false);
@@ -392,7 +404,15 @@ public final class UnitNavigator {
     private void issue(NPC npc, Assignment a, Location aim, boolean fresh) {
         noTeleport(npc);
         applyMargins(npc, a.precision);
-        npc.getNavigator().setTarget(aim);
+        Location here = npc.getEntity().getLocation();
+        a.finalLeg = a.precision.citizensPathfinder() && a.aimIsFinal && here.distance(aim) <= FINAL_APPROACH;
+        if (a.finalLeg) {
+            // Final approach: a one-node explicit path to the slot. Citizens completes it within the stop margin of the
+            // slot itself, not of a block corner (see the class constant comment).
+            npc.getNavigator().setTarget(List.of(aim.toVector()));
+        } else {
+            npc.getNavigator().setTarget(aim);
+        }
         a.destination = aim.clone();
         a.entity = null;
         if (fresh) {

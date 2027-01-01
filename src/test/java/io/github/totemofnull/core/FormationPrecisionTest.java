@@ -64,22 +64,13 @@ class FormationPrecisionTest {
     }
 
     @Test
-    void pathMarginReachesANodeNextToEverySlot() {
-        // Nodes of the A* search are block centres. The nearest centre to any point is at most sqrt(0.5) = 0.707 away,
-        // so the path margin must be at least that for the search to accept a node next to the slot.
-        double margin = UnitNavigator.FORMATION_PATH_MARGIN;
-        assertTrue(margin >= Math.sqrt(0.5) - EPS);
-        for (double x = 0; x < 1.0; x += 0.01) {
-            for (double z = 0; z < 1.0; z += 0.01) {
-                double nearest = Double.MAX_VALUE;
-                for (int bx = -1; bx <= 1; bx++) {
-                    for (int bz = -1; bz <= 1; bz++) {
-                        nearest = Math.min(nearest, Math.hypot(x - (bx + 0.5), z - (bz + 0.5)));
-                    }
-                }
-                assertTrue(nearest <= margin + EPS, "point " + x + "," + z + " nearest=" + nearest);
-            }
-        }
+    void pathMarginReachesANodeNextToTheGoalCorner() {
+        // Citizens' A* goal is the block corner that the target floors to. The block centres around a corner are
+        // 0.707 away, so the path margin must be at least that for the search to accept a node next to the goal.
+        assertTrue(UnitNavigator.FORMATION_PATH_MARGIN >= Math.sqrt(0.5) - EPS);
+        // The final approach starts well inside one segment, so the explicit slot path stays short.
+        assertTrue(UnitNavigator.FINAL_APPROACH < PathSegments.SEGMENT_LENGTH);
+        assertTrue(UnitNavigator.FINAL_APPROACH > UnitNavigator.FORMATION_STOP_MARGIN);
     }
 
     @Test
