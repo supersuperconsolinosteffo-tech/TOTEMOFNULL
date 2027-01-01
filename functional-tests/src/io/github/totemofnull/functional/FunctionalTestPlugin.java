@@ -21,6 +21,12 @@ import io.github.totemofnull.totem.NullTotemFactory;
 import io.github.totemofnull.totem.TotemIdentity;
 import io.github.totemofnull.totem.VoidLinkMode;
 import net.citizensnpcs.api.CitizensAPI;
+import net.citizensnpcs.api.ai.Navigator;
+import net.citizensnpcs.api.ai.PathStrategy;
+import net.citizensnpcs.api.ai.event.NavigationCancelEvent;
+import net.citizensnpcs.api.ai.event.NavigationCompleteEvent;
+import net.citizensnpcs.api.ai.event.NavigationStuckEvent;
+import java.util.concurrent.ConcurrentHashMap;
 import net.citizensnpcs.api.npc.NPC;
 import net.citizensnpcs.api.npc.NPCRegistry;
 import net.citizensnpcs.api.trait.trait.Equipment;
@@ -137,6 +143,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                         + " cancelled=" + event.isCancelled() + " victim=" + event.getEntity().getType();
             }
         }, this);
+        getServer().getPluginManager().registerEvents(navEvents, this);
         Plugin plugin = getServer().getPluginManager().getPlugin("TotemOfNull");
         if (!(plugin instanceof TotemOfNullPlugin tn)) {
             getLogger().severe("FT|0|setup|FAIL|TotemOfNull is not loaded");
@@ -4579,6 +4586,118 @@ public final class FunctionalTestPlugin extends JavaPlugin {
      */
     private static final double SEPARATION_SAMPLING = 0.05;
 
+    /** Per-NPC samples of the settle window: samples every 10 ticks for units 0 and 5, at most 30 samples. */
+    private final List<String> settleTrace = new ArrayList<>();
+    private final NavigationEventRecorder navEvents = new NavigationEventRecorder();
+
+    /**
+     * Starts the physical trace for the settle window. Position, velocity and Citizens' navigating flag are sampled
+     * for two units, so a failing settle check shows whether a unit is moving, blocked, or no longer driven.
+     */
+    private void startSettleTrace() {
+        settleTrace.clear();
+        navEvents.clear();
+        new BukkitRunnable() {
+            int samples;
+
+            @Override
+            public void run() {
+                Army army = liveArmy();
+                if (army == null || samples >= 30) {
+                    cancel();
+                    return;
+                }
+                List<Bot> bots = new ArrayList<>(army.bots());
+                StringBuilder sb = new StringBuilder("t").append(samples * 10).append(':');
+                for (int idx : new int[]{0, 5}) {
+                    if (idx >= bots.size()) {
+                        continue;
+                    }
+                    Location at = host.armies().locationOf(bots.get(idx));
+                    NPC npc = host.armies().npc(bots.get(idx));
+                    if (at == null || npc == null || !npc.isSpawned()) {
+                        continue;
+                    }
+                    Vector v = npc.getEntity().getVelocity();
+                    sb.append(" u").append(idx).append('(').append(fmt(at.getX())).append(',')
+                            .append(fmt(at.getZ())).append(" v").append(fmt(v.getX())).append(',')
+                            .append(fmt(v.getZ())).append(npc.getNavigator().isNavigating() ? " n" : " -").append(')');
+                }
+                settleTrace.add(sb.toString());
+                samples++;
+            }
+        }.runTaskTimer(FunctionalTestPlugin.this, 0L, 10L);
+    }
+
+    /**
+     * Records Citizens' own navigation events per NPC: completed, cancelled with its reason, or stuck. Each entry
+     * carries the distance to the target, the remaining path length and the NPC's range. A reason is read from the
+     * event, never inferred from navigating=false.
+     */
+    private final class NavigationEventRecorder implements Listener {
+        private static final int MAX_PER_NPC = 6;
+        private final Map<Integer, List<String>> events = new ConcurrentHashMap<>();
+
+        void clear() {
+            events.clear();
+        }
+
+        String summary(int npcId) {
+            List<String> list = events.get(npcId);
+            return list == null || list.isEmpty() ? "none" : String.join(";", list);
+        }
+
+        private void record(Navigator nav, String what) {
+            if (nav == null || nav.getNPC() == null) {
+                return;
+            }
+            List<String> list = events.computeIfAbsent(nav.getNPC().getId(), k -> new ArrayList<>());
+            if (list.size() < MAX_PER_NPC) {
+                list.add(what + detail(nav));
+            }
+        }
+
+        private static String detail(Navigator nav) {
+            NPC npc = nav.getNPC();
+            Location target = nav.getTargetAsLocation();
+            String dist = "-";
+            if (target != null && npc.isSpawned() && npc.getEntity().getWorld().equals(target.getWorld())) {
+                dist = fmt(npc.getEntity().getLocation().distance(target));
+            }
+            PathStrategy path = nav.getPathStrategy();
+            String plan = "nostrategy";
+            if (path != null) {
+                Iterable<Vector> nodes = path.getPath();
+                if (nodes == null) {
+                    plan = "nopath";
+                } else {
+                    int n = 0;
+                    for (Vector ignored : nodes) {
+                        n++;
+                    }
+                    plan = String.valueOf(n);
+                }
+            }
+            return "(d=" + dist + " plan=" + plan + " range=" + fmt(nav.getLocalParameters().range()) + ")";
+        }
+
+        @EventHandler(priority = EventPriority.MONITOR)
+        public void onComplete(NavigationCompleteEvent event) {
+            record(event.getNavigator(), "COMPLETE");
+        }
+
+        @EventHandler(priority = EventPriority.MONITOR)
+        public void onCancel(NavigationCancelEvent event) {
+            record(event.getNavigator(), "CANCEL:" + event.getCancelReason());
+        }
+
+        @EventHandler(priority = EventPriority.MONITOR)
+        public void onStuck(NavigationStuckEvent event) {
+            record(event.getNavigator(), "STUCK:action=" + (event.getAction() == null ? "null"
+                    : event.getAction().getClass().getSimpleName()));
+        }
+    }
+
     /**
      * One line per unit for a failing formation check: position, assigned slot, distance to it, and the navigator's
      * owner, aim, failure and resume state. It also reports Citizens' navigating flag and margins, so a failure can be
@@ -4615,6 +4734,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 sb.append(" navigating=").append(npc.getNavigator().isNavigating())
                         .append(" margins=").append(fmt(params.distanceMargin())).append('/')
                         .append(fmt(params.pathDistanceMargin()));
+                sb.append(" ev={").append(navEvents.summary(npc.getId())).append('}');
             }
             sb.append(' ').append(host.armies().navigationDescription(b)).append(']');
             i++;
@@ -4742,6 +4862,7 @@ public final class FunctionalTestPlugin extends JavaPlugin {
         // The rotation check runs after the units settle: the leader stops at the end of the walk, and a unit
         // still has to travel to its new slot. The 1.5 s budget used before was shorter than that trip.
         s.add(walk("east", -90, 3000));
+        s.add(verify(this::startSettleTrace));
         // Rotation: once the leader has turned, every unit must be behind its new facing, and must reach its slot.
         s.add(waitThen(() -> {
             Location l = leaderNow();
@@ -4763,7 +4884,8 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             List<double[]> slots = followSlots(liveArmy());
             check("formation.follow.rotated-slots-settle", allNearFollowSlots(),
                     "slotTolerance=" + fmt(slotTolerance()) + " maxSlotError="
-                            + fmt(maxSlotError(slots)) + unitDiagnostics(slots));
+                            + fmt(maxSlotError(slots)) + unitDiagnostics(slots)
+                            + (allNearFollowSlots() ? "" : " trace{" + String.join(" ", settleTrace) + "}"));
             // After convergence the units keep their physical separation: the configured spacing, within sampling.
             List<Location> at = positions(liveArmy());
             double spacing = host.armies().settings().formationSpacing;
