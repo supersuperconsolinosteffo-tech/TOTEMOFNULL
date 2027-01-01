@@ -732,8 +732,71 @@ Not automated, so not in these totals: skin persistence across respawn, promotio
 - `skin.black.applied` remains NOT_TESTED. No valid signed texture is configured or available offline, so no
   signed skin was applied and no visible skin was verified. Do not claim a black skin.
 
-### Live formation results
-Latest evidence: CI run `53138759365` on commit `9068ad5` (functional 451 total, 444 PASS, 3 FAIL, 4 NOT_TESTED;
+### Rotated FOLLOW convergence (final state of this milestone)
+Latest evidence: CI run `53182235273` on commit `4bacb19` (unit 232/232; functional 467 total, 462 PASS, 1 FAIL,
+4 NOT_TESTED). The only FAIL is `formation.follow.rotated-min-separation`. The second-move FOLLOW check
+(`behaviour.follow.repath-after-second-move`) passes on this commit.
+
+Diagnosis, from the per-unit navigator state (`nav[...]`, `ev={...}`, and `trace{}` output, CI `53169923242`):
+- Every stopped rotated unit ended with `NavigationCompleteEvent` only. No cancel and no STUCK event occurred, so
+  the stop was Citizens completing the path short of the slot, not a cancellation.
+- Cause 1 (Minecraft pathfinder): NPCs use `PathfinderType.MINECRAFT` by default, and its path ends within one block
+  of the destination block (vanilla `moveTo` reach 1). Units stopped about one block short.
+- Cause 2 (Citizens A* goal): the A* goal is the block corner the target floors to (`VectorGoal`). With the A* type,
+  a path to a slot completed within the margin of that corner, 1.1–1.6 blocks from the slot.
+- Cause 3 (arrival accepted while walking): arrival was accepted at the full 1.45 tolerance, and the navigation
+  was cancelled while the unit was still walking in. The rest-state spacing then depended on where the unit stopped.
+- Cause 4 (the margin sets the rest error): the remaining rest error matched the stop margin (0.48 at 0.5, 0.24 at 0.25).
+
+Changes (all MOVEMENT-owned, in `UnitNavigator` and `ArmyManager`'s existing precision choice):
+1. Formation slots (ROWS FOLLOW and GUARD) use Citizens' A* pathfinder (`PathfinderType.CITIZENS`). Other owners keep
+   the NPC's own pathfinder and margins. `release` restores the NPC's original values.
+2. Within 3 blocks of the slot (`FINAL_APPROACH`), the unit gets an explicit one-node path to the slot. Citizens completes
+   it within the stop margin of the slot itself.
+3. Formation stop margin and settle radius are 0.25 (`FORMATION_STOP_MARGIN`, `FORMATION_SETTLE`). A formation unit
+   counts as arrived only inside the settle radius. Outside it, the existing bounded resume and retry rules keep it
+   walking. If they run out, it is accepted at the 1.45 arrival radius, as before. The tolerance is not changed.
+4. The rotated separation check is measured at rest, after 5 s, instead of at the first pass within tolerance. The
+   threshold is not changed (configured spacing minus 0.05 = 2.45).
+
+Measured on `4bacb19` (CI `53182235273`, 9 FOLLOW units, spacing 2.50):
+
+| Check | Result |
+| --- | --- |
+| `formation.follow.rotates-with-leader` | PASS, 9/9 behind the new facing |
+| `formation.follow.rotated-slots-settle` | PASS, all within 1.45 (maxSlotError 1.35 at the check; the units were still settling) |
+| Post-rotation slot error at rest (after 5 s) | maxSlotError **0.24** |
+| `formation.follow.rotated-min-separation` | **FAIL**, minimum physical spacing **2.38** at rest (threshold 2.45, target 2.50), stackedPairs 0 |
+| `behaviour.follow.repath-after-second-move` | PASS (maxDistanceToLeader 4.88) |
+| `formation.guard.distributed` / `units-at-slots` | PASS (minPairDistance 1.62, 9 cells; maxSlotError 1.34 at the check) |
+| `formation.follow.restored-after-guard`, `formation.regroup.rebuilt` | PASS |
+
+Progression of the rotated errors across runs (the same check, different commits):
+
+| Commit (CI run) | Units stopped at check | Rest maxSlotError | Rest minimum spacing |
+| --- | --- | --- | --- |
+| `0e650a4` (`53173162827`) | 1.64 (FAIL, 1.45 tolerance) | not measured | 1.90 sampled while still walking |
+| `5bfc899` (`53176163052`) | 1.16 (PASS) | not measured | 2.04 sampled while still walking |
+| `2e14155` (`53178114199`) | 1.18 | 0.67 | 2.24 |
+| `b6ee630` (`53180045125`) | 1.18 | 0.48 | 2.40 |
+| `70ab744` (`53182126183`) | unit-test failure (stale assertion, fixed in `4bacb19`) | n/a | n/a |
+| `4bacb19` (`53182235273`) | 1.35 (PASS) | **0.24** | **2.38** (FAIL) |
+
+Why 2.50 is not reached: two neighbours that each stop up to the stop margin off their slots can close a 2.50 spacing
+by up to twice that margin. At 0.25 the worst case is 2.00, and the measured minimum is 2.38. Reaching 2.45 needs
+rest errors of about 0.05 or less, and Citizens completes a path within its distance margin, so that needs a tighter
+margin. That is a further Citizens margin experiment, and this milestone does not run one without new evidence. The
+threshold was not lowered.
+
+Ownership: `Precision.standard` (BUILD, COMBAT, PASSIVE, REGROUP, RING) is unchanged and keeps the NPC's own pathfinder.
+No owner gained a second navigation controller. The combat, regroup, and guard-restore checks passed on `4bacb19`.
+
+Functional totals: the summary reported 451 total on `0e650a4` and 467 total on later runs. The later runs report
+phases 14 and 15 (restart and reassign checks), which the earlier check-run text did not list. The cause of the
+difference was not investigated further, and no check was added or removed for this milestone.
+
+### Live formation results (earlier evidence, before the convergence work)
+Earlier evidence: CI run `53138759365` on commit `9068ad5` (functional 451 total, 444 PASS, 3 FAIL, 4 NOT_TESTED;
 unit 229/229). Earlier runs on `782499a` (`53135849753`) and `efffb10` (`53133378322`) show the same pattern. The
 check-run text is capped at about 65 KB, so the `no-runaway-navigation` line is truncated in that run. Its last
 visible result was PASS on `782499a`.
@@ -757,20 +820,19 @@ The minimum live distance between distinct FOLLOW units is 2.50 blocks when the 
 leader turn it falls to 1.80, so the rotated formation is not yet physically spaced as configured.
 
 ### Open defects and limitations
-- **Rotated FOLLOW convergence is not met (unresolved).** After the leader turns, the units rebuild behind the new
-  facing but do not all reach their rotated slots within 1.45 blocks. The same check fails on every run with this
-  code. The slot error and the 1.80 separation persist with all three margin settings tried, 0.25 (`782499a`),
-  0.5 (`9068ad5`), and 0.95 (`c672cc1` and earlier). The margin is therefore not the limiting factor. The
-  Citizens margin reading from GitHub master (`withinMargin` then STUCK cancellation) did not hold on live runs.
-  The actual cause is not yet identified. `u0` stops about 1.2 blocks short of its rotated slot, with
-  obstacle probes showing clear terrain. Next step: per-unit navigator state (`isNavigating`, path remaining,
-  cancel reason, and path-failure state) captured at the settle check, before any further code change.
-- The tolerance was not widened to pass this. The milestone is not complete while this check fails.
-- **Rotated FOLLOW minimum separation** (1.80 against 2.45) fails for the same reason. It is a consequence of
-  the units not converging, and it is not separately diagnosed.
+- **Rotated FOLLOW convergence: resolved.** The units reach their rotated slots (see "Rotated FOLLOW convergence").
+  Post-rotation slot error at rest is 0.24 blocks, and the second-move FOLLOW check passes.
+- **Rotated FOLLOW minimum separation: NOT resolved.** The measured minimum at rest is 2.38 blocks against a 2.45
+  threshold (target 2.50). The cause is the residual rest error set by the 0.25 stop margin. The milestone is not
+  complete while this check fails. The threshold was not lowered.
+- Navigation ownership: no regression was found in BUILD, COMBAT, PASSIVE, or REGROUP on `4bacb19`. These owners
+  keep `Precision.standard`. Their checks passed in the full CI run; no owner-specific live run was added.
 - **Process note:** commit `a739cef` is an empty commit made only to re-run CI. It breaks the no-empty-commits
   rule. It was pushed and is not rewritten, because history must not be rewritten.
-- Citizens margin defaults come from GitHub master, not the pinned b4200 jar. Not verified against the jar.
+- Citizens margin defaults and the pathfinder and A* behaviour come from GitHub sources at `7a9a63c83` and `9fc1bd9f8`,
+  not from the pinned b4200 jar. The jar could not be fetched from the sandbox (`ci.citizensnpcs.co` and
+  `repo.citizensnpcs.co` unreachable), so the behaviour described above is source-level for b4200, and the live
+  results above are the verification.
 - The phase 6 repath check was intermittent across earlier runs (passed on `9068ad5`, failed on `c672cc1`). It
   is not proven to be environmental.
 

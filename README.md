@@ -107,7 +107,7 @@ See `src/main/resources/config.yml`.
 
 **Formation precision:** a ROWS formation slot uses an arrival radius of `(formation.spacing - 0.6) / 2`, clamped to [0.5, 2.0] (0.95 at the default spacing of 2.5). This keeps neighbouring units at least one body width (0.6 blocks) apart. Other owners (BUILD, PASSIVE, REGROUP, COMBAT) keep their own navigation tolerances.
 
-**Formation status (known limitation):** with the leader at rest, FOLLOW units reach their slots (maxSlotError 0.00) with a minimum spacing of 2.50 blocks. After a leader turn, the units do not all converge to their rotated slots within the 1.45-block tolerance (measured 1.45–1.68 across runs), and the minimum spacing drops to 1.80. This is unresolved. See `IMPLEMENTATION_REPORT.md`, section "Open defects and limitations".
+**Formation status:** ROWS FOLLOW and GUARD slots are navigated by Citizens' A* pathfinder with an explicit final approach and a 0.25-block settle radius (MOVEMENT-owned; other owners unchanged). After a leader turn, all nine FOLLOW units converge to their rotated slots, and the post-rotation slot error at rest is 0.24 blocks (CI `53182235273`, commit `4bacb19`). The minimum physical spacing at rest is 2.38 blocks, which does not yet meet the 2.45 check threshold (2.50 target). This is open. See `IMPLEMENTATION_REPORT.md`, section "Rotated FOLLOW convergence".
 
 **Skins:** a unit without a valid signed profile gets Citizens' default skin fetch and update turned off, so no request is made for it. A visible black skin requires a valid signed `skins.texture` and `skins.signature`. None is included in the repository, so none is verified (see IMPLEMENTATION_REPORT.md).
 
