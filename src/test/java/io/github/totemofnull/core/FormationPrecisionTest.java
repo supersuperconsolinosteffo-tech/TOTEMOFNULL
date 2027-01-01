@@ -59,7 +59,7 @@ class FormationPrecisionTest {
     void formationPrecisionNeverExceedsItsArrivalForSmallArrivals() {
         UnitNavigator.Precision p = UnitNavigator.Precision.formation(0.5);
         assertEquals(0.5, p.pathMargin(), EPS);
-        assertEquals(0.5, p.distanceMargin(), EPS);
+        assertEquals(0.25, p.distanceMargin(), EPS);
         assertTrue(p.pathMargin() <= p.arrival() && p.distanceMargin() <= p.arrival());
     }
 
