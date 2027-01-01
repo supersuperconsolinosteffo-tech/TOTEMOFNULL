@@ -81,7 +81,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -228,6 +230,10 @@ public final class FunctionalTestPlugin extends JavaPlugin {
                 }
                 case 16 -> {
                     phaseFormation();
+                    return;
+                }
+                case 17, 18, 19, 20 -> {
+                    phasePrecision();
                     return;
                 }
                 default -> check("phase.known", false, "unknown phase " + phase);
@@ -4815,6 +4821,146 @@ public final class FunctionalTestPlugin extends JavaPlugin {
             worst = Math.max(worst, Math.hypot(at.get(i).getX() - slots.get(i)[0], at.get(i).getZ() - slots.get(i)[1]));
         }
         return worst;
+    }
+
+    // Formation precision (phases 17-20): one fresh server per formation.stop-margin, identical geometry and moves.
+    private static final double[] PRECISION_YAWS = {-90, 0, 90};
+    private static final String[] PRECISION_HEADINGS = {"east", "south", "west"};
+    /** Longest wait for a trial to converge: stable and inside the slot tolerance (about 45 s). */
+    private static final int PRECISION_CONVERGE_TICKS = 900;
+    /** Most a unit may travel over the one-second stability window before it counts as at rest. */
+    private static final double PRECISION_STABLE_TRAVEL = 0.05;
+    /** Most a unit may travel over the 3-second stationary window after the rest snapshot. */
+    private static final double PRECISION_STATIONARY = 0.1;
+    /** Polls of the stability window: the condition runs every 2 ticks, so 10 polls are 1 second. */
+    private static final int PRECISION_WINDOW = 10;
+
+    private void phasePrecision() {
+        resetControlFiles();
+        awaitLivePlayer(bot -> runSteps(precisionSteps(bot), 0, this::finishSuite));
+    }
+
+    private String precisionTag() {
+        return "formation.precision.m" + fmt(host.armies().settings().formationStopMargin);
+    }
+
+    private List<Step> precisionSteps(Player leader) {
+        List<Step> s = new ArrayList<>();
+        s.add(verify(() -> {
+            World world = leader.getWorld();
+            int y = world.getHighestBlockYAt((int) BASE_X, (int) BASE_Z) + 1;
+            leader.teleport(new Location(world, BASE_X, y, BASE_Z));
+        }));
+        s.add(pause(60));
+        s.add(clientReady("precision-start"));
+        s.add(say("spawn", "/null spawn 9 soldier"));
+        s.add(waitThen(() -> liveArmy() != null && liveArmy().bots().size() == 9 && allSpawned(), 600, () ->
+                check(precisionTag() + ".spawn.nine-units", liveArmy() != null && liveArmy().bots().size() == 9
+                        && allSpawned(), "units=" + (liveArmy() == null ? -1 : liveArmy().bots().size()))));
+        s.add(say("follow", "/null follow"));
+        s.add(waitThen(this::allNearFollowSlots, 1200, () -> { }));
+        for (int k = 0; k < PRECISION_YAWS.length; k++) {
+            s.add(precisionTrial(k));
+        }
+        return s;
+    }
+
+    /**
+     * One leader move and its measurement. Convergence is a stable window (every unit moved at most
+     * PRECISION_STABLE_TRAVEL over one second) with every unit inside the slot tolerance. Positions are then taken
+     * after 5 s of rest and again 3 s later, so a unit that is still moving or is pushed after arrival shows up.
+     */
+    private Step precisionTrial(int k) {
+        String id = precisionTag() + ".t" + (k + 1);
+        List<Step> s = new ArrayList<>();
+        s.add(walk(PRECISION_HEADINGS[k], PRECISION_YAWS[k], 3000));
+        s.add(next -> {
+            Deque<List<Location>> window = new ArrayDeque<>();
+            int[] polls = {0};
+            waitTicksOutcome(() -> {
+                polls[0]++;
+                Army army = liveArmy();
+                if (army == null) {
+                    return false;
+                }
+                List<Location> at = positions(army);
+                window.addLast(at);
+                if (window.size() > PRECISION_WINDOW) {
+                    window.removeFirst();
+                }
+                if (window.size() < PRECISION_WINDOW || at.size() != army.size()) {
+                    return false;
+                }
+                boolean stable = true;
+                List<Location> first = window.peekFirst();
+                for (int i = 0; i < at.size(); i++) {
+                    stable &= first.get(i).distance(at.get(i)) <= PRECISION_STABLE_TRAVEL;
+                }
+                boolean met = stable && nearSlots(followSlots(army));
+                if (met) {
+                    memo.put(id + ".conv", at);
+                }
+                return met;
+            }, PRECISION_CONVERGE_TICKS, met -> {
+                memo.put(id + ".converged", met);
+                memo.put(id + ".ticks", polls[0] * 2);
+                next.run();
+            });
+        });
+        s.add(pause(100));
+        s.add(verify(() -> memo.put(id + ".rest", positions(liveArmy()))));
+        s.add(pause(60));
+        s.add(verify(() -> reportPrecisionTrial(id)));
+        return next -> runSteps(s, 0, next);
+    }
+
+    private void reportPrecisionTrial(String id) {
+        Army army = liveArmy();
+        if (army == null) {
+            check(id + ".nine-units", false, "no army");
+            return;
+        }
+        @SuppressWarnings("unchecked")
+        List<Location> rest = (List<Location>) memo.get(id + ".rest");
+        @SuppressWarnings("unchecked")
+        List<Location> conv = (List<Location>) memo.get(id + ".conv");
+        List<Location> later = positions(army);
+        List<double[]> slots = followSlots(army);
+        Location leader = leaderNow();
+        double spacing = host.armies().settings().formationSpacing;
+        double minPair = rest == null ? -1 : minPairDistance(rest);
+        long stacked = rest == null ? -1 : stackedPairs(rest);
+        double maxError = maxSlotError(slots);
+        double meanSlot = meanNeighbourSlotDistance(slots);
+        double stationary = 0;
+        double drift = 0;
+        StringBuilder per = new StringBuilder();
+        for (int i = 0; rest != null && i < rest.size() && i < later.size() && i < slots.size(); i++) {
+            stationary = Math.max(stationary, rest.get(i).distance(later.get(i)));
+            double err = Math.hypot(rest.get(i).getX() - slots.get(i)[0], rest.get(i).getZ() - slots.get(i)[1]);
+            if (conv != null && i < conv.size()) {
+                drift = Math.max(drift, conv.get(i).distance(rest.get(i)));
+            }
+            per.append(" u").append(i).append(" e=").append(fmt(err)).append(" at=")
+                    .append(fmt(rest.get(i).getX())).append(',').append(fmt(rest.get(i).getZ()));
+        }
+        long behind = rest == null ? 0 : rest.stream().filter(p -> behindLeader(p, leader, 2.0)).count();
+        String detail = " ticks=" + memo.get(id + ".ticks") + " spacing=" + fmt(spacing) + " meanSlot="
+                + fmt(meanSlot) + " maxSlotError=" + fmt(maxError) + " minPair=" + fmt(minPair) + " stacked=" + stacked
+                + " drift=" + fmt(drift) + " stationary=" + fmt(stationary) + " behind=" + behind + "/"
+                + (rest == null ? 0 : rest.size()) + " |" + per;
+        check(id + ".nine-units", rest != null && rest.size() == 9, "units=" + (rest == null ? -1 : rest.size()));
+        boolean converged = Boolean.TRUE.equals(memo.get(id + ".converged"));
+        check(id + ".converged", converged, "ticks=" + memo.get(id + ".ticks") + detail);
+        check(id + ".slot-spacing", Math.abs(meanSlot - spacing) <= 0.05,
+                "meanNeighbourSlotDistance=" + fmt(meanSlot) + " configured=" + fmt(spacing));
+        check(id + ".max-slot-error", maxError >= 0 && maxError <= slotTolerance(),
+                "maxSlotError=" + fmt(maxError) + " tolerance=" + fmt(slotTolerance()));
+        boolean spaced = minPair >= spacing - SEPARATION_SAMPLING && stacked == 0;
+        check(id + ".min-spacing", spaced, "minPairDistance=" + fmt(minPair) + " threshold="
+                + fmt(spacing - SEPARATION_SAMPLING) + " stacked=" + stacked + (spaced ? "" : unitDiagnostics(slots)));
+        check(id + ".stationary", stationary <= PRECISION_STATIONARY, "maxMovedIn3s=" + fmt(stationary));
+        check(id + ".behind-leader", behind == 9, "behind=" + behind + "/" + (rest == null ? 0 : rest.size()));
     }
 
     private void phaseFormation() {

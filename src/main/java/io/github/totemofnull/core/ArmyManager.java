@@ -272,7 +272,8 @@ public final class ArmyManager {
         if (regroup) {
             precision = UnitNavigator.Precision.standard(REGROUP_ARRIVAL);
         } else if ("ROWS".equals(settings.formationType)) {
-            precision = UnitNavigator.Precision.formation(FormationLayout.arrivalFor(settings.formationSpacing));
+            precision = UnitNavigator.Precision.formation(FormationLayout.arrivalFor(settings.formationSpacing),
+                    settings.formationStopMargin);
         } else {
             precision = UnitNavigator.Precision.standard(FOLLOW_ARRIVAL);
         }

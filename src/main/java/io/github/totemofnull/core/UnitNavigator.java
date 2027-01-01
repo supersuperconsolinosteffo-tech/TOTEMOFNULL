@@ -69,8 +69,8 @@ public final class UnitNavigator {
     /** Within this distance of its slot a formation unit takes an explicit path to the slot (see above). */
     static final double FINAL_APPROACH = 3.0;
     /**
-     * A formation unit is settled only within this distance of its slot (the stop margin). Inside the arrival radius but
-     * outside this one, the unit keeps walking in (bounded by the usual resume and retry rules), so neighbours do not stop with
+     * The default settle radius of a formation unit: the stop margin, as configured by {@code formation.stop-margin}.
+     * Inside the arrival radius but outside this one, the unit keeps walking in (bounded by the usual resume and retry rules), so neighbours do not stop with
      * errors that shrink the physical spacing. If those rules run out, the unit is accepted at the arrival radius.
      */
     static final double FORMATION_SETTLE = FORMATION_STOP_MARGIN;
@@ -106,8 +106,16 @@ public final class UnitNavigator {
          * {@link #FORMATION_PATH_MARGIN} and {@link #FORMATION_STOP_MARGIN}).
          */
         public static Precision formation(double arrival) {
+            return formation(arrival, FORMATION_STOP_MARGIN);
+        }
+
+        /**
+         * Formation tolerances with an explicit stop margin, from the {@code formation.stop-margin} setting. The stop
+         * margin is also the settle radius: a formation unit is settled only within it (see {@link #FORMATION_SETTLE}).
+         */
+        public static Precision formation(double arrival, double stopMargin) {
             return new Precision(arrival, FORMATION_REPATH, Math.min(FORMATION_PATH_MARGIN, arrival),
-                    Math.min(FORMATION_STOP_MARGIN, arrival), true, true);
+                    Math.min(stopMargin, arrival), true, true);
         }
 
         /** True when the Citizens margins are the NPC's own values. */
@@ -241,7 +249,7 @@ public final class UnitNavigator {
         double aimArrival = a.aimIsFinal ? arrival : PathSegments.WAYPOINT_ARRIVAL;
         boolean settling = slotFinal && precision.citizensPathfinder();
         if (settling) {
-            aimArrival = Math.min(aimArrival, FORMATION_SETTLE);
+            aimArrival = Math.min(aimArrival, precision.distanceMargin());
         }
         // Only formation slots resume after a premature path end. Other owners keep the failure rule unchanged.
         PathProgress.Verdict verdict = a.progress.observe(distance, aimArrival, navigating, moved(a, self), elapsedTicks,

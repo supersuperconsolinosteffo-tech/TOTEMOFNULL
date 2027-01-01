@@ -163,4 +163,12 @@ class FormationPrecisionTest {
         assertTrue(UnitNavigator.Precision.formation(0.95).slotArrival());
         assertFalse(UnitNavigator.Precision.standard(2.5).slotArrival());
     }
+
+    @Test
+    void formationStopMarginIsConfigurableAndCappedByArrival() {
+        UnitNavigator.Precision tight = UnitNavigator.Precision.formation(1.45, 0.05);
+        assertEquals(0.05, tight.distanceMargin(), EPS);
+        assertEquals(0.05, tight.distanceMargin(), EPS);
+        assertEquals(0.3, UnitNavigator.Precision.formation(0.3, 0.5).distanceMargin(), EPS);
+    }
 }

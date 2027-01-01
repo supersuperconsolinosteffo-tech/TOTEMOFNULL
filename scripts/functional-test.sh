@@ -33,11 +33,15 @@ SERVER_LIFECYCLE_COMBAT="$ROOT/server-lifecycle-combat"
 SERVER_LIFECYCLE_REASSIGN="$ROOT/server-lifecycle-reassign"
 SERVER_RESTART="$ROOT/server-restart"
 SERVER_FORMATION="$ROOT/server-formation"
+SERVER_PRECISION_020="$ROOT/server-precision-020"
+SERVER_PRECISION_010="$ROOT/server-precision-010"
+SERVER_PRECISION_005="$ROOT/server-precision-005"
+SERVER_PRECISION_025="$ROOT/server-precision-025"
 PHASE_TIMEOUT="${PHASE_TIMEOUT:-300}"
 LIVE_TIMEOUT="${LIVE_TIMEOUT:-480}"
 RESULTS="$ROOT/functional-results.txt"
 SUMMARY="$ROOT/functional-summary.txt"
-PHASES="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16"
+PHASES="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20"
 CONFIG_MAIN="$SERVER_MAIN/plugins/TotemOfNull/config.yml"
 FAILED=0
 
@@ -56,12 +60,16 @@ phase_dir() {
     13) echo "$SERVER_LIFECYCLE_REASSIGN" ;;
     14|15) echo "$SERVER_RESTART" ;;
     16) echo "$SERVER_FORMATION" ;;
+    17) echo "$SERVER_PRECISION_020" ;;
+    18) echo "$SERVER_PRECISION_010" ;;
+    19) echo "$SERVER_PRECISION_005" ;;
+    20) echo "$SERVER_PRECISION_025" ;;
     *) echo "$SERVER_MAIN" ;;
   esac
 }
 
 # Phases that run a real client.
-needs_client() { case "$1" in 5|6|7|8|9|10|11|12|13|14|15|16) return 0 ;; *) return 1 ;; esac; }
+needs_client() { case "$1" in 5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20) return 0 ;; *) return 1 ;; esac; }
 
 # Phase 8 leaders: one real client process per leader, each with its own control directory.
 MULTI_LEADERS="FtLeaderA FtLeaderB FtLeaderC"
@@ -109,6 +117,21 @@ import re, sys, zipfile
 cfg, mode = sys.argv[1], sys.argv[2]
 text = zipfile.ZipFile('target/TotemOfNull.jar').read('config.yml').decode('utf-8')
 new, count = re.subn(r'(?m)^(\s*void-link-mode:)\s*\S+', r'\g<1> ' + mode, text)
+if count != 1:
+    sys.exit(1)
+open(cfg, 'w', encoding='utf-8').write(new)
+PY
+}
+
+# Writes a fresh plugin config with formation.stop-margin set to the given value (the only difference from defaults).
+set_formation_stop_margin() {
+  local cfg="$1/plugins/TotemOfNull/config.yml"
+  mkdir -p "$(dirname "$cfg")"
+  python3 - "$cfg" "$2" <<'PY' || return 1
+import re, sys, zipfile
+cfg, value = sys.argv[1], sys.argv[2]
+text = zipfile.ZipFile('target/TotemOfNull.jar').read('config.yml').decode('utf-8')
+new, count = re.subn(r'(?m)^(\s*stop-margin:)\s*\S+', r'\g<1> ' + value, text)
 if count != 1:
     sys.exit(1)
 open(cfg, 'w', encoding='utf-8').write(new)
@@ -168,6 +191,14 @@ run_phase() {
     timeout="$LIVE_TIMEOUT"
   fi
   if [ "$n" = "10" ]; then
+    # Formation precision: a fresh directory per formation.stop-margin. Everything else is identical.
+    if [ "$n" -ge 17 ] && [ "$n" -le 20 ]; then
+      local margin
+      case "$n" in 17) margin=0.20 ;; 18) margin=0.10 ;; 19) margin=0.05 ;; 20) margin=0.25 ;; esac
+      prepare_server "$dir"
+      set_formation_stop_margin "$dir" "$margin" || { fail "phase $n: could not set formation.stop-margin"; return; }
+      timeout="$LIVE_TIMEOUT"
+    fi
     # Fresh directory configured for ADMIN_RECALL.
     prepare_server "$SERVER_ADMIN_RECALL"
     set_void_link_mode "$SERVER_ADMIN_RECALL" ADMIN_RECALL || { fail "phase 10: could not set void-link-mode"; return; }
